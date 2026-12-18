@@ -2,6 +2,7 @@ name: Calidad del TRAZO
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -9,6 +10,25 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      numero: ${{ steps.verificar.outputs.numero }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: verificar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          numero=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          [[ "$numero" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta|rc)[.][0-9]+)?$ ]]
+          if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            etiquetas=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+            if ! grep -Fxq "v$numero" <<< "$etiquetas"; then
+              echo "numero=$numero" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
   probar:
     strategy:
       fail-fast: false
@@ -19,8 +39,8 @@ jobs:
     env:
       LP_NUM_THREADS: 2
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - if: runner.os == 'Linux'
@@ -46,24 +66,27 @@ jobs:
           cargo test --workspace --release --locked
 
   windows:
-    needs: probar
+    needs: [version, probar]
+    if: needs.version.outputs.numero != ''
+    env:
+      VERSION: ${{ needs.version.outputs.numero }}
     runs-on: windows-2025
     timeout-minutes: 30
-    env:
-      RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: cargo build --locked --release -p trazo-desktop
+      - run: cargo build --locked --release -p trazo-desktop --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
       - name: Crear y probar el portable y el instalador
         shell: pwsh
         run: |
-          $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])"
+          $version = $env:VERSION
           $salida = (New-Item -ItemType Directory -Path dist -Force).FullName
           $portable = Join-Path $salida "trazo-$version-windows-x64.exe"
-          Copy-Item target/release/trazo-desktop.exe $portable
+          Copy-Item target/x86_64-pc-windows-msvc/release/trazo-desktop.exe $portable
           python scripts/smoke_distribution.py $portable
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -85,20 +108,27 @@ jobs:
           if-no-files-found: error
 
   debian:
-    needs: probar
+    needs: [version, probar]
+    if: needs.version.outputs.numero != ''
+    env:
+      VERSION: ${{ needs.version.outputs.numero }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Construir el paquete
         run: |
           cargo build --locked --release -p trazo-desktop
-          version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          version=$VERSION
           sh packaging/linux/debian.sh "$version" target/release/trazo-desktop dist
           dpkg-deb --info dist/*.deb
+          if [[ "$version" == *-* ]]; then
+            dpkg --compare-versions "$(dpkg-deb -f dist/*.deb Version)" lt "${version%%-*}"
+          fi
       - name: Instalar, probar y quitar en Debian 13
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim             sh -ec 'apt-get update -qq; apt-get install -y --no-install-recommends python3 /dist/*.deb;
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
+            sh -ec 'apt-get update -qq; apt-get install -y --no-install-recommends python3 /dist/*.deb;
               python3 /scripts/smoke_distribution.py /usr/bin/trazo;
               dpkg --purge trazo; test ! -e /usr/bin/trazo'
       - uses: actions/upload-artifact@v4
@@ -108,24 +138,30 @@ jobs:
           if-no-files-found: error
 
   arch:
-    needs: probar
+    needs: [version, probar]
+    if: needs.version.outputs.numero != ''
+    env:
+      VERSION: ${{ needs.version.outputs.numero }}
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     timeout-minutes: 35
     steps:
       - run: pacman -Syu --noconfirm --needed git python rustup wayland libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Construir, instalar, probar y quitar en Arch
         shell: bash
         run: |
           cargo build --locked --release -p trazo-desktop
-          version=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          version=$VERSION
+          if [[ "$version" == *-* ]]; then
+            test "$(vercmp "${version/-/}" "${version%%-*}")" = -1
+          fi
           useradd --create-home empaquetar
           trabajo=$(mktemp -d)
           cp packaging/arch/PKGBUILD packaging/linux/trazo.desktop crates/trazo-desktop/assets/fonts/cantarell-ofl.txt "$trabajo/"
           cp target/release/trazo-desktop "$trabajo/trazo"
           chown -R empaquetar:empaquetar "$trabajo"
-          (cd "$trabajo"; runuser -u empaquetar -- env TRAZO_PKGVER="${version//-/.}" makepkg --nodeps --noconfirm)
+          (cd "$trabajo"; runuser -u empaquetar -- env TRAZO_PKGVER="${version/-/}" makepkg --nodeps --noconfirm)
           mkdir dist
           cp "$trabajo"/*.pkg.tar.zst dist/
           pacman -U --noconfirm dist/*.pkg.tar.zst
@@ -140,15 +176,16 @@ jobs:
 
   publicar:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [windows, debian, arch]
+    needs: [version, windows, debian, arch]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency: trazo-publicar
     env:
+      VERSION: ${{ needs.version.outputs.numero }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -156,20 +193,19 @@ jobs:
       - name: Verificar artefactos y publicar
         shell: bash
         run: |
-          version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          version=$VERSION
           cd dist
           artefactos=(
             "trazo-$version-windows-x64.exe"
             "trazo-$version-windows-x64-setup.exe"
             "trazo_${version}_amd64.deb"
-            "trazo-${version//-/.}-1-x86_64.pkg.tar.zst"
+            "trazo-${version/-/}-1-x86_64.pkg.tar.zst"
           )
           sha256sum "${artefactos[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
-          if gh release view "v$version" >/dev/null 2>&1; then
-            test "$(gh release view "v$version" --json tagName --jq .tagName)" = "v$version"
-          else
-            gh release create "v$version" "${artefactos[@]}" SHA256SUMS --target "$GITHUB_SHA" \
-              --title "TRAZO $version" --prerelease \
-              --notes "Primera distribución. Windows x64 portable e instalador, Debian amd64 y Arch x86_64. Binarios sin firma de código. Comprueba SHA256SUMS."
-          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          opciones=()
+          if [[ "$version" == *-* ]]; then opciones+=(--prerelease); fi
+          gh release create "v$version" "${artefactos[@]}" SHA256SUMS --target "$GITHUB_SHA" \
+            --title "TRAZO $version" "${opciones[@]}" \
+            --notes "Windows x64 portable e instalador, Debian amd64 y Arch x86_64. Binarios sin firma de código. Comprueba SHA256SUMS."

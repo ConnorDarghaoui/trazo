@@ -13,7 +13,7 @@ install -Dm644 crates/trazo-desktop/assets/fonts/cantarell-ofl.txt "$raiz/usr/sh
 mkdir -p "$raiz/DEBIAN"
 cat >"$raiz/DEBIAN/control" <<CONTROL
 Package: trazo
-Version: $version
+Version: $(printf '%s' "$version" | sed 's/-/~/')
 Architecture: amd64
 Maintainer: ConnorDarghaoui <24283500+ConnorDarghaoui@users.noreply.github.com>
 Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1

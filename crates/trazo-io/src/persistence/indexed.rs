@@ -391,9 +391,9 @@ fn directorio(ruta: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn sincronizar(ruta: &Path) -> io::Result<()> {
+fn sincronizar(_ruta: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(directorio(ruta))?.sync_all()?;
+    File::open(directorio(_ruta))?.sync_all()?;
     Ok(())
 }
 
