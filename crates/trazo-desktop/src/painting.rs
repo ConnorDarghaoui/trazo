@@ -24,6 +24,7 @@ use crate::icons::{self, iconos};
 const ANCHO: u16 = 512;
 const ALTO: u16 = 320;
 pub(crate) const TAMANO: [usize; 2] = [ANCHO as usize, ALTO as usize];
+const MAX_MUESTRAS: usize = 8192;
 const HISTORIAL_BYTES: usize = 16 * 1024 * 1024;
 
 /// @brief Dispositivo que originó un gesto de dibujo o edición.
@@ -31,6 +32,13 @@ const HISTORIAL_BYTES: usize = 16 * 1024 * 1024;
 enum Origen {
     Raton,
     Contacto(TouchDeviceId, TouchId),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Presion {
+    Dispositivo,
+    Fija,
+    Simulada,
 }
 
 /// @brief Rectángulo inclusivo de píxeles modificados en el lienzo.
@@ -51,6 +59,7 @@ struct Gesto {
     radio: u16,
     region: Option<Region>,
     presion: f32,
+    puntos: Vec<Option<(u32, u32)>>,
 }
 
 /// @brief Controlador de pintura interactiva, vista previa en textura y paneles de herramientas.
@@ -68,6 +77,7 @@ pub(crate) struct Pintura {
     pendiente: Option<Region>,
     color: [u8; 3],
     radio: u16,
+    modo: Presion,
     edicion: Edicion,
     aviso: Option<Error>,
 }
@@ -128,6 +138,7 @@ impl Pintura {
             pendiente: None,
             color: [28, 35, 54],
             radio: 6,
+            modo: Presion::Dispositivo,
             edicion: Edicion::default(),
             aviso: None,
         })
@@ -298,6 +309,87 @@ impl Pintura {
         Ok(())
     }
 
+    fn sellar(&mut self, punto: Option<(u32, u32)>, fuerza: f32) -> Result<(), Error> {
+        let gesto = self.gesto.as_mut().ok_or(Error::DatosInvalidos)?;
+        if let Some((x, y)) = punto {
+            let radio_px = (fuerza * f32::from(gesto.radio)).ceil() as u32;
+            gesto
+                .trazo
+                .agregar(Muestra { x, y, radio_px }, |fila, a, b| {
+                    let inicio = fila * TAMANO[0];
+                    let tramo = &mut self.previa[inicio + a..=inicio + b];
+                    if let Some(m) = &self.edicion.mascara {
+                        for (i, pixel) in tramo.iter_mut().enumerate() {
+                            if m.contiene(((a + i) as u32, fila as u32)) {
+                                *pixel = gesto.color;
+                            }
+                        }
+                    } else {
+                        tramo.fill(gesto.color);
+                    }
+                    incluir(&mut gesto.region, fila, a, b);
+                    incluir(&mut self.pendiente, fila, a, b);
+                })?;
+        } else {
+            gesto.trazo.interrumpir();
+        }
+        Ok(())
+    }
+
+    /// @brief Recorre cada segmento por longitud de arco con la curva lineal [0, 1, 1, 0].
+    fn afinar(&mut self) -> Result<(), Error> {
+        let gesto = self.gesto.as_mut().ok_or(Error::DatosInvalidos)?;
+        let puntos = std::mem::take(&mut gesto.puntos);
+        let distancia = |par: &[Option<(u32, u32)>]| match par {
+            [Some((x, y)), Some((u, v))] => {
+                f64::from(x.abs_diff(*u)).hypot(f64::from(y.abs_diff(*v)))
+            }
+            _ => 0.,
+        };
+        let longitud: f64 = puntos.windows(2).map(distancia).sum();
+        if longitud <= 1. {
+            return Ok(());
+        }
+        gesto.trazo.interrumpir();
+        self.pendiente = gesto.region;
+        self.previa.fill([0; 4]);
+        self.editor
+            .documento()
+            .obtener_capa(self.actual)?
+            .recorrer_segmentos(|i, datos| {
+                self.previa[i..i + datos.len()].copy_from_slice(datos)
+            })?;
+        let mut recorrido = 0.;
+        for tramo in puntos.split(Option::is_none) {
+            self.sellar(None, 0.)?;
+            if let [Some(p)] = tramo {
+                self.sellar(Some(*p), 1.)?;
+            }
+            for par in tramo.windows(2) {
+                let [Some((x, y)), Some((u, v))] = par else {
+                    continue;
+                };
+                let largo = distancia(par);
+                let pasos = x.abs_diff(*u).max(y.abs_diff(*v));
+                // Muestreo a un píxel solo en las puntas. El centro usa el interpolador normal.
+                let pasos = if recorrido >= longitud / 3. && recorrido + largo <= longitud * 2. / 3.
+                {
+                    1
+                } else {
+                    pasos
+                };
+                for i in 0..=pasos {
+                    let t = (recorrido + largo * f64::from(i) / f64::from(pasos)) / longitud;
+                    let fuerza = (3. * t.min(1. - t)).clamp(0., 1.) as f32;
+                    let coord = |a: u32, b: u32| (a * (pasos - i) + b * i + pasos / 2) / pasos;
+                    self.sellar(Some((coord(*x, *u), coord(*y, *v))), fuerza)?;
+                }
+                recorrido += largo;
+            }
+        }
+        Ok(())
+    }
+
     /// @brief Procesa una muestra de ratón o contacto para pincel, borrador o herramientas.
     /// @param area Rectángulo del lienzo en pantalla.
     /// @param origen Dispositivo emisor del evento.
@@ -346,6 +438,7 @@ impl Pintura {
                 radio: self.radio,
                 region: None,
                 presion: 1.,
+                puntos: Vec::new(),
             });
             self.aviso = None;
         }
@@ -356,7 +449,11 @@ impl Pintura {
             self.cancelar();
             return Ok(());
         }
-        let fuerza = presion.unwrap_or(gesto.presion);
+        let fuerza = if self.modo == Presion::Dispositivo {
+            presion.unwrap_or(gesto.presion)
+        } else {
+            1.
+        };
         if !(0.0..=1.).contains(&fuerza) {
             self.cancelar();
             return Ok(());
@@ -366,27 +463,16 @@ impl Pintura {
             Some(regla) => punto.and_then(|p| regla.proyectar(gesto.inicio, p, self.dimensiones)),
             None => punto,
         };
-        if let Some((x, y)) = punto {
-            let radio_px = (fuerza * f32::from(gesto.radio)).ceil() as u32;
-            gesto
-                .trazo
-                .agregar(Muestra { x, y, radio_px }, |fila, a, b| {
-                    let inicio = fila * TAMANO[0];
-                    let tramo = &mut self.previa[inicio + a..=inicio + b];
-                    if let Some(m) = &self.edicion.mascara {
-                        for (i, pixel) in tramo.iter_mut().enumerate() {
-                            if m.contiene(((a + i) as u32, fila as u32)) {
-                                *pixel = gesto.color;
-                            }
-                        }
-                    } else {
-                        tramo.fill(gesto.color);
-                    }
-                    incluir(&mut gesto.region, fila, a, b);
-                    incluir(&mut self.pendiente, fila, a, b);
-                })?;
-        } else {
-            gesto.trazo.interrumpir();
+        if self.modo == Presion::Simulada && gesto.puntos.last() != Some(&punto) {
+            if gesto.puntos.len() == MAX_MUESTRAS {
+                return Err(Error::SinMemoria);
+            }
+            gesto.puntos.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            gesto.puntos.push(punto);
+        }
+        self.sellar(punto, fuerza)?;
+        if fase == TouchPhase::End && self.modo == Presion::Simulada {
+            self.afinar()?;
         }
         if fase == TouchPhase::End {
             self.confirmar()?
@@ -398,7 +484,12 @@ impl Pintura {
     /// @param area Rectángulo del lienzo en pantalla.
     /// @param eventos Lista ordenada de eventos del cuadro.
     /// @return `Ok(())` o `Error` de dominio.
+    #[cfg(test)]
     fn eventos(&mut self, area: Rect, eventos: &[Event]) -> Result<(), Error> {
+        self.recibir(area, area, eventos)
+    }
+
+    fn recibir(&mut self, area: Rect, visible: Rect, eventos: &[Event]) -> Result<(), Error> {
         // egui-winit emite el contacto y después su puntero sintético.
         let mut emulado = None;
         for evento in eventos {
@@ -411,6 +502,9 @@ impl Pintura {
                     force,
                 } => {
                     emulado = Some(pos);
+                    if phase == TouchPhase::Start && !visible.contains(pos) {
+                        continue;
+                    }
                     self.procesar(area, Origen::Contacto(device_id, id), phase, pos, force)?;
                 }
                 Event::PointerButton {
@@ -418,17 +512,18 @@ impl Pintura {
                     button: PointerButton::Primary,
                     pressed,
                     ..
-                } if emulado.take() != Some(pos) => self.procesar(
-                    area,
-                    Origen::Raton,
-                    if pressed {
-                        TouchPhase::Start
-                    } else {
-                        TouchPhase::End
-                    },
-                    pos,
-                    None,
-                )?,
+                } if emulado.take() != Some(pos) && (!pressed || visible.contains(pos)) => self
+                    .procesar(
+                        area,
+                        Origen::Raton,
+                        if pressed {
+                            TouchPhase::Start
+                        } else {
+                            TouchPhase::End
+                        },
+                        pos,
+                        None,
+                    )?,
                 Event::PointerMoved(pos) if emulado != Some(pos) => {
                     self.procesar(area, Origen::Raton, TouchPhase::Move, pos, None)?
                 }
@@ -791,6 +886,15 @@ impl Pintura {
             "Pincel"
         });
         ui.add(egui::Slider::new(&mut self.radio, 1..=128).text("Radio (px)"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Presión");
+            ui.selectable_value(&mut self.modo, Presion::Dispositivo, "Auto")
+                .on_hover_text("Usa la presión recibida o el radio completo si falta");
+            ui.selectable_value(&mut self.modo, Presion::Fija, "Fija")
+                .on_hover_text("Ignora la presión del dispositivo");
+            ui.selectable_value(&mut self.modo, Presion::Simulada, "Simulada")
+                .on_hover_text("Afina los extremos al soltar");
+        });
         self.panel_malla(ui);
         if self.capas().is_ok_and(|c| c.activa().deformacion.is_some()) {
             return;
@@ -821,8 +925,8 @@ impl Pintura {
         if activo
             && ui.ctx().current_pass_index() == 0
             && !egui::Popup::is_any_open(ui.ctx())
-            && !ui.ctx().egui_wants_keyboard_input()
-            && let Err(error) = ui.input(|i| self.eventos(area, &i.events))
+            && (!ui.ctx().text_edit_focused() || self.en_trazo())
+            && let Err(error) = ui.input(|i| self.recibir(area, ui.clip_rect(), &i.events))
         {
             self.cancelar();
             self.aviso = Some(error);
@@ -836,6 +940,16 @@ impl Pintura {
             self.dibujar_malla(ui, area);
         } else {
             self.edicion.dibujar(ui, area);
+            if activo
+                && matches!(self.edicion.util, Util::Pincel | Util::Borrador)
+                && let Some(pos) = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|p| ui.clip_rect().contains(*p) && area.contains(*p))
+            {
+                let radio = area.width() / f32::from(ANCHO) * f32::from(self.radio);
+                ui.painter().circle_stroke(pos, radio, (2., Color32::BLACK));
+                ui.painter().circle_stroke(pos, radio, (1., Color32::WHITE));
+            }
         }
     }
 }
@@ -1040,6 +1154,39 @@ mod pruebas {
     }
 
     #[test]
+    fn no_pintar_al_pulsar_paneles_con_zoom() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        let visible = Rect::from_min_size(pos2(120., 20.), vec2(400., 300.));
+        p.recibir(area(), visible, &[boton(30., true), boton(300., false)])?;
+        assert!(!p.tiene_cambios());
+        p.recibir(area(), visible, &[boton(300., true), boton(300., false)])?;
+        assert!(p.tiene_cambios());
+        Ok(())
+    }
+
+    #[test]
+    fn simular_por_distancia_sin_depender_de_los_eventos() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        p.modo = super::Presion::Simulada;
+        p.eventos(area(), &[boton(30., true), boton(630., false)])?;
+        let a = p.raster_activo()?;
+        assert_eq!(a[14 * TAMANO[0] + 12][3], 0);
+        assert_eq!(a[14 * TAMANO[0] + 160][3], 255);
+        p.historial(false);
+        assert!(!p.tiene_cambios());
+        p.eventos(
+            area(),
+            &[
+                boton(30., true),
+                Event::PointerMoved(pos2(130., 40.)),
+                boton(630., false),
+            ],
+        )?;
+        assert_eq!(p.raster_activo()?, a);
+        Ok(())
+    }
+
+    #[test]
     fn respetar_presion_cero_y_cancelacion_tactil() -> Result<(), Error> {
         let mut pintura = Pintura::crear(&egui::Context::default())?;
         let contacto = |phase, force| Event::Touch {
@@ -1059,6 +1206,17 @@ mod pruebas {
             ],
         )?;
         assert!(!pintura.tiene_cambios());
+        pintura.modo = super::Presion::Fija;
+        pintura.eventos(
+            area(),
+            &[
+                contacto(TouchPhase::Start, Some(0.)),
+                contacto(TouchPhase::End, None),
+            ],
+        )?;
+        assert!(pintura.tiene_cambios());
+        pintura.historial(false);
+        pintura.modo = super::Presion::Dispositivo;
         pintura.eventos(
             area(),
             &[

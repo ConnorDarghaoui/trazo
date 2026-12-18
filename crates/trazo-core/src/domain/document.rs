@@ -60,7 +60,7 @@ pub struct Documento {
     canal: Canal,
     pub(super) marcas: Vec<Marca>,
 }
-pub(super) fn validar_marcas(marcas: &[Marca]) -> Result<(), Error> {
+fn validar_marcas(marcas: impl IntoIterator<Item = Marca>) -> Result<(), Error> {
     let mut largos = [0usize; MAX_PISTAS as usize];
     let mut siguiente = 0;
     for marca in marcas {
@@ -104,7 +104,7 @@ impl Animacion {
         if marcas.len() != self.fotogramas.len() {
             return Err(Error::DatosInvalidos);
         }
-        validar_marcas(&marcas)?;
+        validar_marcas(marcas.iter().copied())?;
         self.marcas = marcas;
         Ok(self)
     }
@@ -142,6 +142,42 @@ impl Animacion {
 }
 
 impl Documento {
+    pub(super) fn validar_tiempos(&self) -> Result<(), Error> {
+        validar_marcas(self.orden.iter().map(|&i| self.marcas[i]))
+    }
+
+    /// @brief Desplaza un dibujo entre dos tiempos sin mover espacios, grupos ni otras pistas.
+    pub(super) fn mover(&mut self, id: IdFotograma, destino: usize) -> Result<(), Error> {
+        let origen = self.posicion(id)?;
+        let pista = self.marcas[id.0].pista;
+        let final_id = self
+            .en_tiempo(pista, destino)
+            .ok_or(Error::DatosInvalidos)?;
+        let mut anterior = None;
+        for paso in 0..self.orden.len() {
+            let i = if origen < destino {
+                paso
+            } else {
+                self.orden.len() - 1 - paso
+            };
+            let actual = self.orden[i];
+            if self.marcas[actual].pista != pista {
+                continue;
+            }
+            if let Some(j) = anterior {
+                self.marcas.swap(id.0, actual);
+                self.orden.swap(j, i);
+            } else if actual != id.0 {
+                continue;
+            }
+            if actual == final_id.0 {
+                break;
+            }
+            anterior = Some(i);
+        }
+        Ok(())
+    }
+
     /// @brief Marcas por índice estable de almacenamiento.
     pub fn marcas(&self) -> &[Marca] {
         &self.marcas
@@ -219,6 +255,33 @@ impl Documento {
         )
     }
 
+    /// @brief Recorre tiempos contiguos sin buscar desde cero por cada columna.
+    /// @param rango Tiempos visibles, con extremo final excluido.
+    /// @return Una identidad por tiempo o None en los huecos.
+    pub fn recorrer_pista(
+        &self,
+        pista: u8,
+        rango: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = Option<IdFotograma>> + '_ {
+        let mut dibujos = self
+            .orden
+            .iter()
+            .copied()
+            .filter(move |&i| self.marcas[i].pista == pista);
+        let mut siguiente = 0;
+        rango.map(move |t| {
+            while siguiente <= t {
+                let i = dibujos.next()?;
+                let actual = siguiente;
+                siguiente += 1 + usize::from(self.marcas[i].espacio);
+                if t == actual {
+                    return self.fotograma(i).ok();
+                }
+            }
+            None
+        })
+    }
+
     /// @brief Devuelve el dibujo que empieza en el tiempo indicado o None en un espacio.
     pub fn en_tiempo(&self, pista: u8, mut tiempo: usize) -> Option<IdFotograma> {
         for (i, m) in self
@@ -262,7 +325,10 @@ impl Documento {
 
     /// @brief Primera marca del canal.
     pub fn inicio_pista(&self, pista: u8) -> Option<usize> {
-        self.marcas.iter().position(|m| m.pista == pista)
+        self.orden
+            .iter()
+            .copied()
+            .find(|&i| self.marcas[i].pista == pista)
     }
 
     /// @brief Estado de presentación compartido por toda la pista.

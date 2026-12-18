@@ -27,6 +27,9 @@ pub(super) struct Tiempo {
     pub(super) vacio: bool,
     miniaturas: VecDeque<(IdFotograma, egui::TextureHandle)>,
     bucle: bool,
+    inicio: usize,
+    ancho: f32,
+    seguir: Option<(u8, usize)>,
     marcha: Option<Marcha>,
 }
 
@@ -39,6 +42,9 @@ impl Default for Tiempo {
             vacio: false,
             miniaturas: VecDeque::new(),
             bucle: true,
+            inicio: 0,
+            ancho: 72.,
+            seguir: None,
             marcha: None,
         }
     }
@@ -212,56 +218,196 @@ impl Pintura {
         self.restaurar()
     }
 
+    /// @brief Regla y pistas con una ventana de columnas independiente del cabezal.
     fn celdas(&mut self, ui: &mut egui::Ui, indice: &mut usize, total: usize) -> Result<(), Error> {
+        use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
+        const MARGEN: f32 = 84.;
+        const ACENTO: Color32 = Color32::from_rgb(255, 170, 85);
         let doc = self.editor.documento();
         let pista = self.pista();
-        let cantidad = (((ui.available_width() - 62.) / 76.) as usize).clamp(1, total.min(8));
-        let inicio = indice.saturating_sub(cantidad / 2).min(total - cantidad);
+        let paso = self.tiempo.ancho;
+        let columnas = (((ui.available_width() - MARGEN - 16.) / paso) as usize).max(1);
+        let limite = total.saturating_sub(columnas);
+        let inicio = &mut self.tiempo.inicio;
+        if self.tiempo.seguir != Some((pista, *indice)) {
+            *inicio = (*inicio).clamp(indice.saturating_sub(columnas - 1), *indice);
+            self.tiempo.seguir = Some((pista, *indice));
+        }
+        *inicio = (*inicio).min(limite);
+        if limite > 0 {
+            ui.horizontal(|ui| {
+                ui.label("Desplazar");
+                ui.spacing_mut().slider_width = (ui.available_width() - 12.).max(32.);
+                ui.add(egui::Slider::new(inicio, 0..=limite).show_value(false));
+            });
+        }
+        let inicio = *inicio;
+        let fin = (inicio + columnas).min(total);
+        let (regla, respuesta) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click_and_drag());
+        let x = regla.left() + MARGEN;
+        let columna = |t: usize| x + (t - inicio) as f32 * paso;
+        let tiempo = |px: f32| (inicio + ((px - x) / paso).max(0.) as usize).min(fin - 1);
+        if (respuesta.clicked() || respuesta.dragged() || respuesta.drag_started())
+            && let Some(pos) = respuesta.interact_pointer_pos()
+            && (pos.x >= x || respuesta.dragged())
+        {
+            self.tiempo.marcha = None;
+            *indice = tiempo(pos.x);
+        }
+        let texto = |ui: &egui::Ui, pos, nombre: String, color| {
+            ui.painter().text(
+                pos,
+                Align2::CENTER_CENTER,
+                nombre,
+                FontId::proportional(13.),
+                color,
+            );
+        };
+        texto(
+            ui,
+            pos2(regla.left() + 37., regla.center().y),
+            "Pistas".into(),
+            Color32::LIGHT_GRAY,
+        );
+        for t in inicio..fin {
+            let centro = pos2(columna(t) + paso / 2., regla.center().y);
+            if t == *indice {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(centro, vec2(paso - 2., 20.)),
+                    3.,
+                    ACENTO,
+                );
+            }
+            texto(
+                ui,
+                centro,
+                (t + 1).to_string(),
+                if t == *indice {
+                    Color32::BLACK
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            );
+        }
         let mut destino = None;
+        let mut mover = None;
         let mut disponible = !self.en_trazo();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for canal in (0..doc.pistas()).rev() {
-                ui.horizontal(|ui| {
+        let mut restantes = 64usize;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for canal in (0..doc.pistas()).rev() {
+                    let (fila, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+                    if !ui.is_rect_visible(fila) {
+                        continue;
+                    }
+                    let cabecera = Rect::from_min_size(fila.min, vec2(MARGEN - 5., 44.));
+                    let nombre = if doc.visible(canal) {
+                        format!("Pista {}", canal + 1)
+                    } else {
+                        format!("P{} oculta", canal + 1)
+                    };
                     if ui
-                        .selectable_label(pista == canal, format!("P{}", canal + 1))
+                        .put(cabecera, egui::Button::new(nombre).selected(pista == canal))
                         .clicked()
                     {
                         destino = doc
                             .en_tiempo(canal, *indice)
                             .or_else(|| doc.en_tiempo(canal, 0));
                     }
-                    for t in inicio..inicio + cantidad {
-                        let activo = pista == canal && *indice == t;
-                        let id = doc.en_tiempo(canal, t);
-                        let boton = if let Some(id) = id {
-                            let nombre = if doc.marcas()[id.indice()].unir {
-                                format!("+{t}")
-                            } else {
-                                format!("F{t}")
-                            };
-                            let imagen =
-                                match self.tiempo.miniatura(ui, doc, id, t, &mut disponible) {
-                                    Ok(textura) => textura.map(|clave| {
-                                        egui::Image::new((clave, egui::vec2(32., 20.)))
-                                    }),
-                                    Err(error) => {
-                                        self.aviso = Some(error);
-                                        None
-                                    }
-                                };
-                            egui::Button::opt_image_and_text(imagen, Some(nombre.into()))
+                    let mut dibujos = doc.recorrer_pista(canal, inicio..fin + 1).peekable();
+                    for t in inicio..fin {
+                        let celda =
+                            Rect::from_min_size(pos2(columna(t), fila.top()), vec2(paso - 2., 44.));
+                        let id = dibujos.next().flatten();
+                        let r = ui.interact(
+                            celda,
+                            ui.scope_id().with((canal, t)),
+                            Sense::click_and_drag(),
+                        );
+                        let activo = t == *indice && canal == pista;
+                        let color = if activo {
+                            Color32::from_rgb(63, 96, 157)
+                        } else if r.hovered() {
+                            Color32::from_gray(80)
+                        } else if id.is_some() {
+                            Color32::from_gray(56)
                         } else {
-                            egui::Button::new("·")
+                            Color32::from_gray(32)
                         };
-                        if ui.add_sized([68., 25.], boton.selected(activo)).clicked() {
-                            self.tiempo.marcha = None;
+                        ui.painter().rect_filled(celda, 3., color);
+                        if let Some(id) = id {
+                            let marca = doc.marcas()[id.indice()];
+                            if restantes > 0 {
+                                restantes -= 1;
+                                match self.tiempo.miniatura(ui, doc, id, t, &mut disponible) {
+                                    Ok(Some(imagen)) => {
+                                        let rect =
+                                            Rect::from_center_size(celda.center(), vec2(48., 30.));
+                                        ui.painter().rect_filled(rect, 1., Color32::WHITE);
+                                        ui.painter().image(
+                                            imagen,
+                                            rect,
+                                            Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    Err(e) => self.aviso = Some(e),
+                                    _ => {}
+                                }
+                            }
+                            if marca.unir
+                                || (t + 1 < total
+                                    && dibujos
+                                        .peek()
+                                        .copied()
+                                        .flatten()
+                                        .is_some_and(|sig| doc.marcas()[sig.indice()].unir))
+                            {
+                                ui.painter().hline(
+                                    celda.left() - 1. ..=celda.right() + 1.,
+                                    celda.bottom() - 2.,
+                                    (3., Color32::LIGHT_BLUE),
+                                );
+                            }
+                            if r.dragged() || r.drag_stopped() {
+                                self.tiempo.marcha = None;
+                                if let Some(pos) = r
+                                    .interact_pointer_pos()
+                                    .filter(|p| fila.contains(*p) && p.x >= x && p.x < columna(fin))
+                                {
+                                    let objetivo = tiempo(pos.x);
+                                    let valido = doc.en_tiempo(canal, objetivo).is_some();
+                                    ui.painter().vline(
+                                        columna(objetivo),
+                                        fila.y_range(),
+                                        (3., if valido { ACENTO } else { Color32::RED }),
+                                    );
+                                    if valido && r.drag_stopped() {
+                                        mover = Some((id, objetivo));
+                                    }
+                                }
+                            }
+                        }
+                        if r.clicked() {
                             *indice = t;
                             destino = id.or_else(|| doc.en_tiempo(canal, 0));
                         }
+                        if t == *indice {
+                            ui.painter()
+                                .vline(celda.left(), fila.y_range(), (2., ACENTO));
+                        }
                     }
-                });
-            }
-        });
+                }
+            });
+        if let Some((id, t)) = mover {
+            self.editor.mover_fotograma(id, t)?;
+            self.actual = id;
+            self.tiempo.limpiar();
+            return self.restaurar();
+        }
         if let Some(id) = destino {
             self.tiempo.marcha = None;
             self.actual = id;
@@ -279,7 +425,7 @@ impl Pintura {
         self.restaurar()
     }
 
-    /// @brief Muestra el transporte y solo las celdas próximas al cabezal.
+    /// @brief Muestra el transporte y las columnas visibles.
     pub(crate) fn linea(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.reproduciendo(), |ui| {
             if let Err(error) = self.organizar(ui) {
@@ -291,6 +437,7 @@ impl Pintura {
             .map(|p| doc.duracion(p))
             .max()
             .unwrap_or(1);
+        let visible = doc.visible(self.pista());
         let puede_anexar =
             doc.contar_fotogramas() < MAX_FOTOGRAMAS && doc.duracion(self.pista()) < MAX_FOTOGRAMAS;
         if !ui.is_enabled() {
@@ -298,12 +445,27 @@ impl Pintura {
         }
         let mut indice = self.tiempo.posicion;
         let mut anexo = None;
+        let atajo = |tecla| {
+            ui.is_enabled()
+                && !ui.ctx().text_edit_focused()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input(|i| i.key_pressed(tecla))
+        };
+        let izquierda = atajo(egui::Key::ArrowLeft) || atajo(egui::Key::Comma);
+        let derecha = atajo(egui::Key::ArrowRight) || atajo(egui::Key::Period);
+        if atajo(egui::Key::Home) || atajo(egui::Key::End) {
+            self.tiempo.marcha = None;
+            indice = if atajo(egui::Key::Home) { 0 } else { total - 1 };
+        }
         ui.horizontal_wrapped(|ui| {
             for (icono, texto, delta) in [
                 (regular::ARROW_LEFT, "Anterior", -1),
                 (regular::ARROW_RIGHT, "Siguiente", 1),
             ] {
-                if ui.button(icono).on_hover_text(texto).clicked() {
+                if ui.button(icono).on_hover_text(texto).clicked()
+                    || (delta < 0 && izquierda)
+                    || (delta > 0 && derecha)
+                {
                     self.tiempo.marcha = None;
                     indice = indice.saturating_add_signed(delta).min(total - 1);
                 }
@@ -342,7 +504,10 @@ impl Pintura {
                 if ui
                     .add_enabled(
                         !self.reproduciendo() && puede_anexar && (!duplicar || !self.tiempo.vacio),
-                        egui::Button::new(icono),
+                        egui::Button::new(format!(
+                            "{icono} {}",
+                            if duplicar { "Duplicar" } else { "Nuevo" }
+                        )),
                     )
                     .on_hover_text(texto)
                     .clicked()
@@ -360,7 +525,18 @@ impl Pintura {
             if ui.checkbox(&mut self.tiempo.cebolla, "Cebolla").changed() {
                 self.invalidar();
             }
-            ui.label(format!("F{indice} / {}", total - 1));
+            ui.label(format!("F{} / {total}", indice + 1));
+            ui.label("Ancho");
+            ui.add(
+                egui::DragValue::new(&mut self.tiempo.ancho)
+                    .range(54.0..=128.0)
+                    .suffix(" px"),
+            );
+            if self.tiempo.vacio {
+                ui.label("Espacio vacío");
+            } else if !visible {
+                ui.label("Pista oculta");
+            }
         });
         if let Some(marcha) = &mut self.tiempo.marcha {
             let ahora = Instant::now();
@@ -380,15 +556,6 @@ impl Pintura {
                 marcha.proximo = ahora + demora_fotograma(lapso, self.tiempo.fps);
             }
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() * 0.32).max(36.);
-            if ui
-                .add(egui::Slider::new(&mut indice, 0..=total - 1).show_value(false))
-                .changed()
-            {
-                self.tiempo.marcha = None;
-            }
-        });
         let resultado = if let Some(duplicar) = anexo {
             self.anexar(duplicar)
         } else {
@@ -405,6 +572,55 @@ impl Pintura {
 mod pruebas {
     use super::{Duration, Pintura, avanzar, demora_fotograma};
     use trazo_core::Error;
+
+    #[test]
+    fn arrastrar_regla_y_dibujo_con_raton() -> Result<(), Error> {
+        let contexto = egui::Context::default();
+        let mut p = Pintura::crear(&contexto)?;
+        let primero = p.actual;
+        p.anexar(false)?;
+        p.anexar(false)?;
+        let mut origen = egui::Pos2::ZERO;
+        let mut pase =
+            |p: &mut Pintura, x: f32, y: f32, pulsado: Option<bool>| -> Result<(), Error> {
+                let pos = origen + egui::vec2(x, y);
+                let mut datos = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 200.),
+                    )),
+                    ..Default::default()
+                };
+                datos.events.push(egui::Event::PointerMoved(pos));
+                if let Some(pressed) = pulsado {
+                    datos.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut resultado = Ok(());
+                let mut salida = contexto.run_ui(datos, |ui| {
+                    origen = ui.next_widget_position();
+                    let mut indice = p.tiempo.posicion;
+                    resultado = p.celdas(ui, &mut indice, 3);
+                });
+                salida.textures_delta.clear();
+                resultado
+            };
+        pase(&mut p, 0., 0., None)?;
+        for y in [10., 45.] {
+            pase(&mut p, 120., y, Some(true))?;
+            pase(&mut p, 195., y, None)?;
+            pase(&mut p, 195., y, Some(false))?;
+            assert_eq!(p.tiempo.posicion, 1);
+        }
+        assert_eq!(p.actual, primero);
+        p.historial(false);
+        assert_eq!(p.tiempo.posicion, 0);
+        Ok(())
+    }
 
     #[test]
     fn no_editar_huecos_ni_perder_la_pista_al_rehacer() -> Result<(), Error> {

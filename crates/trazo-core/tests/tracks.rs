@@ -77,3 +77,70 @@ fn proteger_pistas_y_referencias_al_deshacer() -> Result<(), Error> {
     assert_eq!(e.trazar(nuevo, [(0, 0, [1; 4])]), Err(Error::CapaInvalida));
     Ok(())
 }
+
+#[test]
+fn mover_entre_pistas_intercaladas_conserva_los_tiempos() -> Result<(), Error> {
+    let doc = Documento::crear(Dimensiones::crear(2, 2)?);
+    let a = doc.primero();
+    let mut editor = Editor::crear(doc, SinCompresion, 1 << 20);
+    let b = editor.crear_fotograma(a)?;
+    let otra = editor.crear_pista(b)?;
+    let c = editor.crear_fotograma(b)?;
+    editor.cambiar_marca(
+        a,
+        Marca {
+            espacio: 1,
+            oculta: true,
+            ..Marca::default()
+        },
+    )?;
+    editor.cambiar_marca(
+        b,
+        Marca {
+            unir: true,
+            ..Marca::default()
+        },
+    )?;
+    let antes = editor.documento().capturar(24)?;
+    assert!(editor.mover_fotograma(c, 1).is_err());
+    assert!(editor.mover_fotograma(c, 0)?);
+    let d = editor.documento();
+    assert_eq!(d.en_tiempo(0, 0), Some(c));
+    assert_eq!(d.en_tiempo(0, 2), Some(a));
+    assert_eq!(d.en_tiempo(0, 3), Some(b));
+    assert_eq!(d.en_tiempo(1, 0), Some(otra));
+    assert_eq!(d.grupo(c)?, 0..3);
+    assert!(!d.visible(0));
+    assert_eq!(d.capturar(24)?.marcas(), antes.marcas());
+    assert!(editor.deshacer()?);
+    assert!(editor.documento().coincide(&antes, 24));
+    assert_eq!(editor.documento().en_tiempo(0, 0), Some(a));
+    assert!(editor.rehacer()?);
+    assert_eq!(editor.documento().en_tiempo(0, 0), Some(c));
+    Ok(())
+}
+
+#[test]
+fn comparar_ventanas_con_busqueda_individual() -> Result<(), Error> {
+    let doc = Documento::crear(Dimensiones::crear(1, 1)?);
+    let a = doc.primero();
+    let mut editor = Editor::crear(doc, SinCompresion, 1 << 20);
+    let b = editor.crear_pista(a)?;
+    for i in 0..48 {
+        let id = editor.crear_fotograma(if i % 2 == 0 { a } else { b })?;
+        let mut marca = editor.documento().marcas()[id.indice()];
+        marca.espacio = i % 5;
+        editor.cambiar_marca(id, marca)?;
+    }
+    let d = editor.documento();
+    for pista in 0..=2 {
+        for inicio in 0..100 {
+            let rango = inicio..inicio + 20;
+            assert!(
+                d.recorrer_pista(pista, rango.clone())
+                    .eq(rango.map(|t| d.en_tiempo(pista, t)))
+            );
+        }
+    }
+    Ok(())
+}

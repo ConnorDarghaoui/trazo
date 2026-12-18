@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::document::{Lote, Marca, validar_marcas};
+use super::document::{Lote, Marca};
 use super::layers::Edicion;
 use super::tile::{Bloque, Clave};
 use super::{AccionCapa, Documento, Error, IdCapa, IdFotograma, LADO_BLOQUE_PX, Pixel};
@@ -49,6 +49,7 @@ enum Paso {
     Trazo(IdFotograma, IdCapa, Vec<Diferencia>),
     Capas(IdFotograma, Box<Edicion>),
     Anexo(IdFotograma, IdFotograma, Option<IdCapa>, bool),
+    Mover(IdFotograma, usize, usize),
     Tiempo(IdFotograma, Marca, Marca),
 }
 
@@ -69,7 +70,7 @@ impl Paso {
         size_of::<Self>()
             + match self {
                 Self::Interpolar(lote) => lote.memoria_bytes(),
-                Self::Anexo(..) | Self::Tiempo(..) => 0,
+                Self::Mover(..) | Self::Anexo(..) | Self::Tiempo(..) => 0,
                 Self::Capas(_, edicion) => edicion.memoria_bytes(),
                 Self::Trazo(_, _, lista) => {
                     lista.capacity() * size_of::<Diferencia>()
@@ -238,6 +239,20 @@ impl<C: Compresor> Editor<C> {
         self.anexar(id, None, true)
     }
 
+    /// @brief Reordena un dibujo dentro de su pista en un paso reversible.
+    /// @param destino Tiempo ocupado, contado desde cero.
+    /// @return Indica si cambió el orden.
+    pub fn mover_fotograma(&mut self, id: IdFotograma, destino: usize) -> Result<bool, Error> {
+        let desde = self.documento.posicion(id)?;
+        if desde == destino {
+            return Ok(false);
+        }
+        self.reservar(size_of::<Paso>())?;
+        self.documento.mover(id, destino)?;
+        self.registrar(Paso::Mover(id, desde, destino));
+        Ok(true)
+    }
+
     /// @brief Cambia el grupo, el espacio o la visibilidad en un paso reversible.
     pub fn cambiar_marca(&mut self, id: IdFotograma, nueva: Marca) -> Result<bool, Error> {
         self.documento.capas(id)?;
@@ -251,7 +266,7 @@ impl<C: Compresor> Editor<C> {
         }
         self.reservar(size_of::<Paso>())?;
         self.documento.marcas[i] = nueva;
-        if let Err(error) = validar_marcas(&self.documento.marcas) {
+        if let Err(error) = self.documento.validar_tiempos() {
             self.documento.marcas[i] = anterior;
             return Err(error);
         }
@@ -355,6 +370,9 @@ impl<C: Compresor> Editor<C> {
                     documento.retirar_ultimo()
                 }
             }
+            Paso::Mover(id, desde, hasta) => {
+                documento.mover(*id, if avanzar { *hasta } else { *desde })?
+            }
             Paso::Tiempo(id, antes, despues) => {
                 documento.marcas[id.indice()] = if avanzar { *despues } else { *antes }
             }
@@ -412,7 +430,10 @@ impl<C: Compresor> Editor<C> {
         };
         Some(match self.pasos.get(i)? {
             Paso::Interpolar(lote) => lote.inicio,
-            Paso::Trazo(id, ..) | Paso::Tiempo(id, ..) | Paso::Capas(id, _) => *id,
+            Paso::Mover(id, ..)
+            | Paso::Trazo(id, ..)
+            | Paso::Tiempo(id, ..)
+            | Paso::Capas(id, _) => *id,
             Paso::Anexo(origen, copia, ..) => {
                 if rehacer {
                     *copia

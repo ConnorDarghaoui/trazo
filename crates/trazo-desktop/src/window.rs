@@ -39,6 +39,8 @@ struct Lienzo {
     pintura: Pintura,
     archivos: Archivos,
     paneles: bool,
+    zoom: f32,
+    desplazamiento: egui::Vec2,
     mostrar_ejemplo: bool,
     cierre: Cierre,
     patron: TextureHandle,
@@ -126,6 +128,8 @@ impl Lienzo {
             texturas: None,
             superponer: true,
             paneles: true,
+            zoom: 1.,
+            desplazamiento: egui::Vec2::ZERO,
             mostrar_ejemplo: false,
             cierre: Cierre::Abierto,
         })
@@ -153,6 +157,16 @@ impl Lienzo {
                         |ui| {
                             self.pintura.acciones(ui);
                             ui.toggle_value(&mut self.paneles, "Paneles");
+                            if ui
+                                .button(format!("Ajustar · {:.0} %", self.zoom * 100.))
+                                .on_hover_text(
+                                    "Rueda para ampliar. Espacio y arrastre para desplazar",
+                                )
+                                .clicked()
+                            {
+                                self.zoom = 1.;
+                                self.desplazamiento = egui::Vec2::ZERO;
+                            }
                         },
                     );
                     ui.checkbox(&mut self.mostrar_ejemplo, "Ejemplo");
@@ -171,6 +185,13 @@ impl Lienzo {
             });
         });
         let disponible = activo && !self.archivos.bloquea_edicion() && !self.pintura.en_trazo();
+        egui::Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(196.)
+            .size_range(155.0..=ui.available_height().max(310.) * 0.5)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(disponible, |ui| self.pintura.linea(ui));
+            });
         egui::Panel::left("tools")
             .frame(barra)
             .exact_size(50.)
@@ -203,11 +224,6 @@ impl Lienzo {
                     });
                 });
         }
-        egui::Panel::bottom("timeline")
-            .default_size(146.)
-            .show(ui, |ui| {
-                ui.add_enabled_ui(disponible, |ui| self.pintura.linea(ui));
-            });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -224,10 +240,37 @@ impl Lienzo {
                     .image(self.patron.id(), fondo, uv_patron, Color32::WHITE);
                 let tamano_lienzo = egui::vec2(TAMANO[0] as f32, TAMANO[1] as f32);
                 let escala = (ui.available_size() / tamano_lienzo).min_elem().max(0.);
-                let area = egui::Rect::from_center_size(
-                    ui.available_rect_before_wrap().center(),
-                    tamano_lienzo * escala,
-                );
+                let centro = fondo.center();
+                let mano = disponible
+                    && !ui.ctx().text_edit_focused()
+                    && ui.input(|i| i.key_down(egui::Key::Space));
+                ui.set_clip_rect(ui.clip_rect().intersect(fondo));
+                if disponible
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && let Some(pos) = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .filter(|p| fondo.contains(*p))
+                {
+                    if mano {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                        if ui.input(|i| i.pointer.primary_down()) {
+                            self.desplazamiento += ui.input(|i| i.pointer.delta());
+                        }
+                    }
+                    let rueda = ui.input(|i| i.smooth_scroll_delta.y);
+                    if rueda != 0. {
+                        let zoom = (self.zoom * (rueda * 0.004).exp()).clamp(0.25, 16.);
+                        let ancla = pos - centro;
+                        self.desplazamiento =
+                            ancla - (ancla - self.desplazamiento) * (zoom / self.zoom);
+                        self.zoom = zoom;
+                    }
+                }
+                let tamano = tamano_lienzo * escala * self.zoom;
+                let limite = (fondo.size() + tamano) * 0.5 - egui::vec2(16., 16.);
+                let limite = limite.max(egui::Vec2::ZERO);
+                self.desplazamiento = self.desplazamiento.clamp(-limite, limite);
+                let area = egui::Rect::from_center_size(centro + self.desplazamiento, tamano);
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
                 ui.painter().rect_filled(area, 0., egui::Color32::WHITE);
                 if self.mostrar_ejemplo {
@@ -248,7 +291,7 @@ impl Lienzo {
                     ui,
                     area,
                     uv,
-                    activo && !self.archivos.bloquea_edicion() && self.pintura.editable(),
+                    activo && !mano && !self.archivos.bloquea_edicion() && self.pintura.editable(),
                 );
             });
     }
@@ -487,6 +530,47 @@ mod pruebas {
                 assert_eq!(lienzo.pintura.en_trazo(), pressed);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn desplazar_sin_pintar_con_espacio() -> Result<(), Box<dyn std::error::Error>> {
+        use egui::{Event, Key, Modifiers, PointerButton, pos2};
+        let contexto = egui::Context::default();
+        let mut lienzo = Lienzo::crear(&contexto)?;
+        lienzo.zoom = 2.;
+        let inicio = pos2(390., 320.);
+        let tecla = Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let pulsar = Event::PointerButton {
+            pos: inicio,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(inicio)],
+            vec![tecla, pulsar],
+            vec![Event::PointerMoved(pos2(410., 330.))],
+        ] {
+            let datos = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1360., 800.),
+                )),
+                ..Default::default()
+            };
+            let mut salida = contexto.run_ui(datos, |ui| lienzo.dibujar(ui));
+            salida.textures_delta.clear();
+        }
+        assert_eq!(lienzo.desplazamiento, egui::vec2(20., 10.));
+        assert!(!lienzo.pintura.tiene_cambios());
         Ok(())
     }
 

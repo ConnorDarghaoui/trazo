@@ -121,6 +121,26 @@ jobs:
           if ($dependencias -match '(VCRUNTIME|MSVCP|CONCRT)14.*\.dll') { throw 'Runtime de Visual C++ externo' }
           $python = (Get-Command python.exe).Source
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          function Probar-Ventana([string]$binario) {
+            $app = Start-Process -FilePath $binario -NoNewWindow -PassThru
+            try {
+              $plazo = [DateTime]::UtcNow.AddSeconds(30)
+              do {
+                Start-Sleep -Milliseconds 250
+                $app.Refresh()
+                if ($app.HasExited) { throw "TRAZO cerró al abrir ($($app.ExitCode))" }
+                if ([DateTime]::UtcNow -gt $plazo) { throw 'No apareció la ventana de TRAZO' }
+              } until ($app.MainWindowTitle -eq 'TRAZO 7.0')
+              Start-Sleep -Seconds 2
+              $app.Refresh()
+              if (!$app.Responding -or !$app.CloseMainWindow()) { throw 'La ventana no responde' }
+              if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Cierre incorrecto' }
+            } finally {
+              if (!$app.HasExited) { $app.Kill() }
+              $app.Dispose()
+            }
+          }
+          Probar-Ventana $portable
           & $python scripts/smoke_distribution.py $portable
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -131,6 +151,7 @@ jobs:
           $destino = Join-Path $env:RUNNER_TEMP 'TRAZO prueba'
           $instalar = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$destino`"" -Wait -PassThru
           if ($instalar.ExitCode) { exit $instalar.ExitCode }
+          Probar-Ventana (Join-Path $destino 'trazo.exe')
           & $python scripts/smoke_distribution.py (Join-Path $destino 'trazo.exe')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $desinstalar = Start-Process -FilePath (Join-Path $destino 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru

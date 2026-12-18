@@ -22,6 +22,28 @@ fn main() -> Result<(), Error> {
     for _ in 1..CANTIDAD {
         doc.duplicar_fotograma(inicial)?;
     }
+    for recorrido in [false, true] {
+        let mut muestras = [0; 1001];
+        for t in &mut muestras {
+            let inicio = Instant::now();
+            let rango = black_box(CANTIDAD - 18..CANTIDAD);
+            if recorrido {
+                for id in doc.recorrer_pista(0, rango) {
+                    black_box(id);
+                }
+            } else {
+                for i in rango {
+                    black_box(doc.en_tiempo(0, i));
+                }
+            }
+            *t = inicio.elapsed().as_nanos();
+        }
+        muestras.sort_unstable();
+        println!(
+            "18 columnas, recorrido {recorrido}, p50/p95/p99 (ns) {}/{}/{}",
+            muestras[500], muestras[950], muestras[990]
+        );
+    }
     let componer = |i| MotorCpu.componer_pistas(&doc, i, None, [0, 0], [512, 320]);
     let miniatura = MotorCpu.miniatura(doc.capas(inicial)?, 0)?;
     println!(

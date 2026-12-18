@@ -293,18 +293,20 @@ impl Pintura {
         let a = &mut self.interpolacion;
         let anterior = (a.destino, a.curva, a.trayectoria);
         a.destino = a.destino.min(total - 1);
-        ui.add(egui::Slider::new(&mut a.destino, 0..=total - 1).text("Destino F"));
+        let mut numero = a.destino + 1;
+        ui.add(egui::Slider::new(&mut numero, 1..=total).text("Destino F"));
+        a.destino = numero - 1;
         let destino = a.destino;
         let mut saltar = false;
         if actual != destino {
             ui.horizontal_wrapped(|ui| {
                 ui.small(format!(
                     "Tramo: F{} {} F{}",
-                    actual.min(destino),
+                    actual.min(destino) + 1,
                     crate::icons::iconos::regular::ARROW_RIGHT,
-                    actual.max(destino)
+                    actual.max(destino) + 1
                 ));
-                if ui.small_button(format!("Ir a F{destino}")).clicked() {
+                if ui.small_button(format!("Ir a F{}", destino + 1)).clicked() {
                     saltar = true;
                 }
             });
