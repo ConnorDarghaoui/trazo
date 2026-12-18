@@ -18,15 +18,15 @@
 
 ## Descargar
 
-**7.0.0-alpha.2** · Versión preliminar para equipos de 64 bits. Conserva una copia de tus proyectos.
+**7.0.0-alpha.3** · Versión preliminar para equipos de 64 bits. Conserva una copia de tus proyectos.
 
 | Sistema | Descarga |
 | --- | --- |
-| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0-alpha.2-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0-alpha.2-windows-x64.exe) |
-| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo_7.0.0-alpha.2_amd64.deb) |
-| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0alpha.2-1-x86_64.pkg.tar.zst) |
+| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.3/trazo-7.0.0-alpha.3-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.3/trazo-7.0.0-alpha.3-windows-x64.exe) |
+| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.3/trazo_7.0.0-alpha.3_amd64.deb) |
+| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.3/trazo-7.0.0alpha.3-1-x86_64.pkg.tar.zst) |
 
-[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/SHA256SUMS)
+[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.3/SHA256SUMS)
 
 Los ejecutables de Windows están sin firmar. La ventana requiere un controlador compatible con Vulkan o, en Windows, Direct3D 12.
 
@@ -37,6 +37,13 @@ Los ejecutables de Windows están sin firmar. La ventana requiere un controlador
 3. **Guarda** el proyecto en `.trazo`. En **Imagen o secuencia**, escribe un nombre terminado en `.gif` y pulsa **Exportar** para compartir la animación.
 
 El lienzo de esta alfa mide 512 × 320 px. Admite hasta 16 capas, ocho modos de mezcla, selección rectangular, lazo y reglas de perspectiva.
+
+### Lienzo y tiempo
+
+- **Presión**. Auto usa los datos del lápiz y el radio completo con ratón. Fija ignora el sensor. Simulada afina las puntas al soltar.
+- **Vista**. Amplía con la rueda sobre el dibujo. Mantén Espacio y arrastra para desplazar. Pulsa Ajustar para volver a encuadrar.
+- **Montaje**. Arrastra la regla para recorrer la animación. Mueve una miniatura sobre otra de la misma pista para reordenar los dibujos. Los grupos y espacios conservan su posición. Deshaz con `Ctrl+Z`.
+- **Navegación**. Usa las flechas, coma y punto para avanzar o retroceder. Inicio y Fin saltan a los extremos.
 
 ### Deformación por malla
 
