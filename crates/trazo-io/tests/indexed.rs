@@ -89,7 +89,16 @@ fn separar_autoguardado_y_migrar_sin_perder_respaldo() -> Resultado {
     assert!(autoguardar(&ruta, &a, None).is_err());
     assert!(abrir_animacion(&ruta, d)? == a);
     assert!(recuperar_autoguardado(&ruta, d)? == b);
+    #[cfg(windows)]
+    {
+        let reserva = ruta.with_extension("trazo.lock");
+        fs::write(&reserva, b"ocupado")?;
+        assert!(guardar_incremental(&ruta, &b, Some(&a), || false).is_err());
+        assert_eq!(fs::read(&reserva)?, b"ocupado");
+        fs::remove_file(reserva)?;
+    }
     guardar_incremental(&ruta, &b, Some(&a), || false)?;
+    assert!(!ruta.with_extension("trazo.lock").try_exists()?);
     assert!(recuperar_animacion(&ruta, d)? == a);
     assert!(abrir_animacion(&ruta, d)? == b);
     autoguardar(&ruta, &a, Some(&b))?;

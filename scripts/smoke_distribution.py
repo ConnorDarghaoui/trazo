@@ -4,6 +4,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -41,3 +42,8 @@ with tempfile.TemporaryDirectory() as carpeta:
     assert zlib.decompress(datos)[1:] == pixel
     assert subprocess.run(args, timeout=30).returncode != 0
     assert salida.read_bytes() == archivo
+
+    secuencia = salida.with_suffix(".zip")
+    subprocess.run([*args[:3], secuencia, "1", "1"], check=True, timeout=30)
+    with zipfile.ZipFile(secuencia) as archivo_zip:
+        assert archivo_zip.read("frame_000000.png") == archivo

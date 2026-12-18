@@ -63,6 +63,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           cargo test --workspace --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --workspace --release --locked
 
   windows:
@@ -87,7 +88,15 @@ jobs:
           $salida = (New-Item -ItemType Directory -Path dist -Force).FullName
           $portable = Join-Path $salida "trazo-$version-windows-x64.exe"
           Copy-Item target/x86_64-pc-windows-msvc/release/trazo-desktop.exe $portable
-          python scripts/smoke_distribution.py $portable
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $dependencias = & $dumpbin.FullName /dependents $portable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dependencias
+          if ($dependencias -match '(VCRUNTIME|MSVCP|CONCRT)14.*\.dll') { throw 'Runtime de Visual C++ externo' }
+          $python = (Get-Command python.exe).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & $python scripts/smoke_distribution.py $portable
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (!(Test-Path $iscc)) { throw 'Falta Inno Setup 6' }
@@ -97,7 +106,7 @@ jobs:
           $destino = Join-Path $env:RUNNER_TEMP 'TRAZO prueba'
           $instalar = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$destino`"" -Wait -PassThru
           if ($instalar.ExitCode) { exit $instalar.ExitCode }
-          python scripts/smoke_distribution.py (Join-Path $destino 'trazo.exe')
+          & $python scripts/smoke_distribution.py (Join-Path $destino 'trazo.exe')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $desinstalar = Start-Process -FilePath (Join-Path $destino 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($desinstalar.ExitCode -or (Test-Path (Join-Path $destino 'trazo.exe'))) { throw 'Falló la desinstalación' }
@@ -128,7 +137,7 @@ jobs:
       - name: Instalar, probar y quitar en Debian 13
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
-            sh -ec 'apt-get update -qq; apt-get install -y --no-install-recommends python3 /dist/*.deb;
+            sh -ec 'apt-get update -qq; apt-get install -y --no-install-recommends python3 libarchive-tools /dist/*.deb;
               python3 /scripts/smoke_distribution.py /usr/bin/trazo;
               dpkg --purge trazo; test ! -e /usr/bin/trazo'
       - uses: actions/upload-artifact@v4
@@ -208,4 +217,4 @@ jobs:
           if [[ "$version" == *-* ]]; then opciones+=(--prerelease); fi
           gh release create "v$version" "${artefactos[@]}" SHA256SUMS --target "$GITHUB_SHA" \
             --title "TRAZO $version" "${opciones[@]}" \
-            --notes "Windows x64 portable e instalador, Debian amd64 y Arch x86_64. Binarios sin firma de código. Comprueba SHA256SUMS."
+            --notes "Windows x64 portable e instalador, Debian amd64 y Arch x86_64. MP4 requiere FFmpeg con libx264 en PATH. Windows requiere tar.exe del sistema para ZIP y un controlador Vulkan o Direct3D 12 para la ventana. Binarios sin firma de código. Comprueba SHA256SUMS."

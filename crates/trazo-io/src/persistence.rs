@@ -548,6 +548,20 @@ fn preparar(directorio: &Path, capa: &Animacion, firma: &[u8; 8]) -> io::Result<
     Ok(temporal)
 }
 
+/// @brief Mantiene la exclusión al cerrar el original para sustituirlo en Windows.
+#[cfg(windows)]
+fn reservar_escritura(ruta: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(ruta.with_extension("trazo.lock"))
+}
+
 /// @brief Guarda capas de forma transaccional conservando la versión previa en `.trazo.bak`.
 /// @param ruta Ruta destino con extensión `.trazo`.
 /// @param capa Instantánea de capas a persistir.
@@ -603,6 +617,8 @@ pub fn guardar_animacion(
         if !fs::symlink_metadata(ruta)?.is_file() {
             return Err(invalido());
         }
+        #[cfg(windows)]
+        let _reserva = reservar_escritura(ruta)?;
         let mut original = File::options().read(true).write(true).open(ruta)?;
         original.try_lock().map_err(Error::other)?;
         if base.dimensiones() != capa.dimensiones()
@@ -630,6 +646,8 @@ pub fn guardar_animacion(
         }
         #[cfg(unix)]
         File::open(directorio)?.sync_all()?;
+        #[cfg(windows)]
+        drop(original);
         temporal.persist(ruta)?;
     } else {
         confirmar()?;

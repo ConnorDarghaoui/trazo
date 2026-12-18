@@ -422,6 +422,8 @@ pub fn guardar_incremental(
         if !fs::symlink_metadata(ruta)?.is_file() {
             return Err(invalido());
         }
+        #[cfg(windows)]
+        let _reserva = super::reservar_escritura(ruta)?;
         let mut f = File::options().read(true).write(true).open(ruta)?;
         f.try_lock().map_err(Error::other)?;
         let mut refs = HashMap::new();
@@ -472,6 +474,8 @@ pub fn guardar_incremental(
         } else {
             let nuevo = temporal(dir, a, firma(FIRMA))?;
             publicar()?;
+            #[cfg(windows)]
+            drop(f);
             nuevo.persist(ruta)?;
         }
     } else {

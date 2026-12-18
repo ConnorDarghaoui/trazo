@@ -219,6 +219,14 @@ pub fn exportar(
         }
         "zip" => {
             let carpeta = tempdir_in(directorio)?;
+            #[cfg(windows)]
+            let mut comando = Command::new(
+                std::env::var_os("SystemRoot")
+                    .map(std::path::PathBuf::from)
+                    .ok_or_else(|| invalido("Falta SystemRoot"))?
+                    .join("System32/tar.exe"),
+            );
+            #[cfg(not(windows))]
             let mut comando = Command::new("bsdtar");
             comando
                 .current_dir(carpeta.path())
