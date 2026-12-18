@@ -47,3 +47,10 @@ with tempfile.TemporaryDirectory() as carpeta:
     subprocess.run([*args[:3], secuencia, "1", "1"], check=True, timeout=30)
     with zipfile.ZipFile(secuencia) as archivo_zip:
         assert archivo_zip.read("frame_000000.png") == archivo
+
+    if sys.platform == "win32":
+        assert b"GPL" in subprocess.check_output([binario, "--licencias"], timeout=30)
+        video = salida.with_suffix(".mp4")
+        subprocess.run([*args[:3], video, "1", "1"], check=True, timeout=30)
+        datos = video.read_bytes()
+        assert datos[4:8] == b"ftyp" and b"avc1" in datos and b"mdat" in datos

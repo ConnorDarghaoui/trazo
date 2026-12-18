@@ -3,6 +3,8 @@
 *.trazo
 *.trazo.bak
 /dist/
+/encoder/
 /.serena/
 /.codex/
 /.agents/
+/encoder-source/

@@ -8,6 +8,9 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+embedded-encoder = ["trazo-io/embedded-encoder"]
+
 [dependencies]
 trazo-core = { path = "../trazo-core" }
 trazo-io = { path = "../trazo-io" }

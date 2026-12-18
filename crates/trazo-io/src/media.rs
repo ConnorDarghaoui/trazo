@@ -247,7 +247,18 @@ pub fn exportar(
             } else {
                 "yuv444p"
             };
-            let mut hijo = Command::new("ffmpeg")
+            #[cfg(all(windows, feature = "embedded-encoder"))]
+            let carpeta = tempfile::tempdir()?;
+            #[cfg(all(windows, feature = "embedded-encoder"))]
+            let programa = {
+                let ruta = carpeta.path().join("ffmpeg.exe");
+                File::create_new(&ruta)?
+                    .write_all(include_bytes!("../../../encoder/ffmpeg.exe"))?;
+                ruta
+            };
+            #[cfg(not(all(windows, feature = "embedded-encoder")))]
+            let programa = "ffmpeg";
+            let mut hijo = Command::new(programa)
                 .args([
                     "-hide_banner",
                     "-y",

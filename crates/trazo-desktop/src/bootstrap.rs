@@ -22,6 +22,8 @@ pub fn ejecutar(argumentos: &[OsString]) -> Result<(), Box<dyn std::error::Error
     }
     if argumentos == ["--licencias"] {
         print!("{}", include_str!("../assets/fonts/cantarell-ofl.txt"));
+        #[cfg(all(windows, feature = "embedded-encoder"))]
+        print!("{}", include_str!("../../../encoder/license.txt"));
         return Ok(());
     }
     match argumentos {

@@ -8,6 +8,9 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+embedded-encoder = []
+
 [dependencies]
 trazo-core = { path = "../trazo-core" }
 crc32fast = "1.5"

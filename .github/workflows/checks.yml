@@ -66,8 +66,29 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --workspace --release --locked
 
+  codificador:
+    needs: version
+    if: needs.version.outputs.numero != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64-win32 nasm pkg-config
+      - run: bash packaging/windows/encoder.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encoder
+          path: encoder/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encoder-source
+          path: encoder-source/ffmpeg-x264.tar.gz
+          if-no-files-found: error
+
   windows:
-    needs: [version, probar]
+    needs: [version, probar, codificador]
     if: needs.version.outputs.numero != ''
     env:
       VERSION: ${{ needs.version.outputs.numero }}
@@ -78,7 +99,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: cargo build --locked --release -p trazo-desktop --target x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@v4
+        with:
+          name: encoder
+          path: encoder
+      - run: cargo build --locked --release -p trazo-desktop --features embedded-encoder --target x86_64-pc-windows-msvc
         env:
           RUSTFLAGS: -C target-feature=+crt-static
       - name: Crear y probar el portable y el instalador
@@ -198,6 +223,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: '*-*'
           merge-multiple: true
       - name: Verificar artefactos y publicar
         shell: bash
@@ -205,6 +231,7 @@ jobs:
           version=$VERSION
           cd dist
           artefactos=(
+            "ffmpeg-x264.tar.gz"
             "trazo-$version-windows-x64.exe"
             "trazo-$version-windows-x64-setup.exe"
             "trazo_${version}_amd64.deb"
@@ -217,4 +244,4 @@ jobs:
           if [[ "$version" == *-* ]]; then opciones+=(--prerelease); fi
           gh release create "v$version" "${artefactos[@]}" SHA256SUMS --target "$GITHUB_SHA" \
             --title "TRAZO $version" "${opciones[@]}" \
-            --notes "Windows x64 portable e instalador, Debian amd64 y Arch x86_64. MP4 requiere FFmpeg con libx264 en PATH. Windows requiere tar.exe del sistema para ZIP y un controlador Vulkan o Direct3D 12 para la ventana. Binarios sin firma de código. Comprueba SHA256SUMS."
+            --notes "Windows x64 portable e instalador, Debian amd64 y Arch x86_64. Windows incluye FFmpeg y x264 para MP4. Licencias con --licencias. Fuentes opcionales del codificador en ffmpeg-x264.tar.gz. Linux requiere FFmpeg con libx264 en PATH. Windows requiere tar.exe del sistema para ZIP y un controlador Vulkan o Direct3D 12 para la ventana. Binarios sin firma de código. Comprueba SHA256SUMS."
