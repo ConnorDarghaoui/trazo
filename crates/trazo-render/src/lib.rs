@@ -12,6 +12,16 @@ type Pistas<'a> = [Option<(&'a Capas, Option<&'a [Pixel]>)>; MAX_PISTAS as usize
 
 /// @brief Motor de composición por CPU en sRGB recto sin conversión de color.
 pub struct MotorCpu;
+
+/// @brief Cantidad de fotogramas visibles a cada lado del cabezal.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cebolla {
+    /// @brief Fotogramas anteriores en azul.
+    pub anteriores: u8,
+    /// @brief Fotogramas futuros en naranja.
+    pub futuros: u8,
+}
+
 impl Renderizador for MotorCpu {
     fn representar_fila(&self, capa: &Capa, y: u32, fila: &mut [Pixel]) -> Result<(), Error> {
         capa.copiar_fila(y, fila)
@@ -147,6 +157,23 @@ fn mezclar_modo(fondo: &mut Pixel, frente: Pixel, modo: ModoMezcla) {
     }
     let as_ = u32::from(frente[3]);
     let ab = u32::from(fondo[3]);
+    if ab == 255 {
+        // Identidad exacta: (255*N + 32512) / 65025 == (N + 127) / 255 == div255(N).
+        if as_ == 255 {
+            for i in 0..3 {
+                fondo[i] =
+                    mezclar_canal(u32::from(fondo[i]), u32::from(frente[i]), modo).to_le_bytes()[0];
+            }
+        } else {
+            let inv = 255 - as_;
+            for i in 0..3 {
+                let cb = u32::from(fondo[i]);
+                let mezclado = mezclar_canal(cb, u32::from(frente[i]), modo);
+                fondo[i] = div255(cb * inv + mezclado * as_).to_le_bytes()[0];
+            }
+        }
+        return;
+    }
     let ws = as_ * (255 - ab);
     let wb = ab * (255 - as_);
     let wm = ab * as_;
@@ -351,6 +378,29 @@ impl MotorCpu {
     }
 }
 
+fn validar_region(doc: &Documento, origen: [usize; 2], [w, h]: [usize; 2]) -> Result<usize, Error> {
+    let d = doc.capas(doc.primero())?.dimensiones();
+    if w == 0
+        || h == 0
+        || origen[0].saturating_add(w) > d.ancho_px() as usize
+        || origen[1].saturating_add(h) > d.alto_px() as usize
+    {
+        return Err(Error::LongitudInvalida);
+    }
+    w.checked_mul(h).ok_or(Error::LongitudInvalida)
+}
+
+/// @brief Indica si componer estas pistas reservará búferes auxiliares (`frente`, recorte o pose).
+fn requiere_auxiliares(pistas: &Pistas<'_>) -> bool {
+    pistas.iter().flatten().count() > 1
+        || pistas.iter().flatten().any(|&(capas, _)| {
+            capas
+                .lista()
+                .iter()
+                .any(|c| c.visible && c.opacidad > 0 && (c.recortar || c.deformacion.is_some()))
+        })
+}
+
 impl MotorCpu {
     /// @brief Compone las pistas visibles en `salida` reutilizando búferes temporales.
     #[allow(clippy::too_many_arguments)]
@@ -386,16 +436,7 @@ impl MotorCpu {
         if tiene_salida {
             return Ok(());
         }
-        let d = doc.capas(doc.primero())?.dimensiones();
-        let [w, h] = tamano;
-        if w == 0
-            || h == 0
-            || origen[0].saturating_add(w) > d.ancho_px() as usize
-            || origen[1].saturating_add(h) > d.alto_px() as usize
-        {
-            return Err(Error::LongitudInvalida);
-        }
-        let total = w * h;
+        let total = validar_region(doc, origen, tamano)?;
         salida.clear();
         salida
             .try_reserve_exact(total)
@@ -415,25 +456,52 @@ impl MotorCpu {
         origen: [usize; 2],
         tamano: [usize; 2],
     ) -> Result<Vec<Pixel>, Error> {
+        const FRANJA: usize = 32;
+        let pistas = resolver_pistas(doc, tiempo, previa)?;
+        let [ancho, alto] = tamano;
+        let total = validar_region(doc, origen, tamano)?;
         let mut salida = Vec::new();
         let mut frente = Vec::new();
         let mut base_alfa = Vec::new();
         let mut deformado = Vec::new();
-        self.componer_pistas_en(
-            doc,
-            tiempo,
-            &resolver_pistas(doc, tiempo, previa)?,
-            origen,
-            tamano,
-            &mut salida,
-            &mut frente,
-            &mut base_alfa,
-            &mut deformado,
-        )?;
+        if alto <= FRANJA || !requiere_auxiliares(&pistas) {
+            self.componer_pistas_en(
+                doc,
+                tiempo,
+                &pistas,
+                origen,
+                tamano,
+                &mut salida,
+                &mut frente,
+                &mut base_alfa,
+                &mut deformado,
+            )?;
+            return Ok(salida);
+        }
+        salida
+            .try_reserve_exact(total)
+            .map_err(|_| Error::SinMemoria)?;
+        salida.resize(total, [0; 4]);
+        let mut franja = Vec::new();
+        for fila in (0..alto).step_by(FRANJA) {
+            let filas = (alto - fila).min(FRANJA);
+            self.componer_pistas_en(
+                doc,
+                tiempo,
+                &pistas,
+                [origen[0], origen[1] + fila],
+                [ancho, filas],
+                &mut franja,
+                &mut frente,
+                &mut base_alfa,
+                &mut deformado,
+            )?;
+            salida[fila * ancho..(fila + filas) * ancho].copy_from_slice(&franja);
+        }
         Ok(salida)
     }
 
-    /// @brief Compone el instante y, opcionalmente, el anterior por franjas reutilizando búferes.
+    /// @brief Compone el instante y la piel de cebolla por franjas reutilizando búferes.
     /// @param tiempo Posición del cabezal desde cero.
     /// @return Región RGBA8 para presentar, sin alterar las capas.
     pub fn presentar_tiempo(
@@ -443,41 +511,97 @@ impl MotorCpu {
         previa: Option<(IdFotograma, &[Pixel])>,
         origen: [usize; 2],
         tamano: [usize; 2],
-        cebolla: bool,
+        cebolla: Cebolla,
     ) -> Result<Vec<Pixel>, Error> {
+        const FRANJA: usize = 32;
+        let pistas_actuales = resolver_pistas(doc, tiempo, previa)?;
+        let [ancho, alto] = tamano;
+        let total = validar_region(doc, origen, tamano)?;
         let mut datos = Vec::new();
         let mut frente = Vec::new();
         let mut base_alfa = Vec::new();
         let mut deformado = Vec::new();
-        self.componer_pistas_en(
-            doc,
-            tiempo,
-            &resolver_pistas(doc, tiempo, previa)?,
-            origen,
-            tamano,
-            &mut datos,
-            &mut frente,
-            &mut base_alfa,
-            &mut deformado,
-        )?;
-        if cebolla && tiempo > 0 {
-            let [ancho, alto] = tamano;
-            let mut anterior = Vec::new();
-            let pistas = resolver_pistas(doc, tiempo - 1, None)?;
-            for fila in (0..alto).step_by(32) {
-                let filas = (alto - fila).min(32);
+        let mut franja = Vec::new();
+        if alto <= FRANJA || !requiere_auxiliares(&pistas_actuales) {
+            self.componer_pistas_en(
+                doc,
+                tiempo,
+                &pistas_actuales,
+                origen,
+                tamano,
+                &mut datos,
+                &mut frente,
+                &mut base_alfa,
+                &mut deformado,
+            )?;
+        } else {
+            datos
+                .try_reserve_exact(total)
+                .map_err(|_| Error::SinMemoria)?;
+            datos.resize(total, [0; 4]);
+            for fila in (0..alto).step_by(FRANJA) {
+                let filas = (alto - fila).min(FRANJA);
                 self.componer_pistas_en(
                     doc,
-                    tiempo - 1,
-                    &pistas,
+                    tiempo,
+                    &pistas_actuales,
                     [origen[0], origen[1] + fila],
                     [ancho, filas],
-                    &mut anterior,
+                    &mut franja,
                     &mut frente,
                     &mut base_alfa,
                     &mut deformado,
                 )?;
-                aplicar_cebolla(&mut datos[fila * ancho..(fila + filas) * ancho], &anterior)?;
+                datos[fila * ancho..(fila + filas) * ancho].copy_from_slice(&franja);
+            }
+        }
+        if cebolla == Cebolla::default() {
+            return Ok(datos);
+        }
+        let fin = (0..doc.pistas())
+            .map(|p| doc.duracion(p))
+            .max()
+            .unwrap_or(0);
+        // El primer fantasma aplicado queda más cerca del dibujo actual.
+        for (cantidad, anteriores, tinte) in [
+            (cebolla.anteriores, true, [78, 136, 240]),
+            (cebolla.futuros, false, [255, 160, 80]),
+        ] {
+            for distancia in 1..=cantidad.min(4) {
+                let vecino_t = if anteriores {
+                    tiempo.checked_sub(usize::from(distancia))
+                } else {
+                    tiempo
+                        .checked_add(usize::from(distancia))
+                        .filter(|&t| t < fin)
+                };
+                let Some(vecino_t) = vecino_t else {
+                    continue;
+                };
+                let pistas = resolver_pistas(doc, vecino_t, None)?;
+                if pistas.iter().all(Option::is_none) {
+                    continue;
+                }
+                for fila in (0..alto).step_by(FRANJA) {
+                    let filas = (alto - fila).min(FRANJA);
+                    self.componer_pistas_en(
+                        doc,
+                        vecino_t,
+                        &pistas,
+                        [origen[0], origen[1] + fila],
+                        [ancho, filas],
+                        &mut franja,
+                        &mut frente,
+                        &mut base_alfa,
+                        &mut deformado,
+                    )?;
+                    aplicar_silueta(
+                        &mut datos[fila * ancho..(fila + filas) * ancho],
+                        &franja,
+                        tinte,
+                        distancia,
+                    )?;
+                }
             }
         }
         Ok(datos)
@@ -489,6 +613,14 @@ impl MotorCpu {
         let (ancho, alto) = (d.ancho_px() as usize, d.alto_px() as usize);
         if (ancho, alto) != (512, 320) {
             return Err(Error::DimensionInvalida);
+        }
+        if !capas.lista().iter().any(|c| {
+            c.visible
+                && c.opacidad > 0
+                && c.activa_en_fotograma(tiempo)
+                && c.pixeles.contar_bloques() > 0
+        }) {
+            return Ok(vec![[0; 4]; 32 * 20]);
         }
         let mut salida = Vec::with_capacity(32 * 20);
         let mut franja = Vec::new();
@@ -525,8 +657,24 @@ impl MotorCpu {
     }
 }
 
+/// @brief Compone un píxel RGBA8 sobre otro con alfa recto.
+#[must_use]
+pub fn superponer_pixel(mut fondo: Pixel, frente: Pixel) -> Pixel {
+    mezclar::<false>(&mut fondo, frente);
+    fondo
+}
+
 /// @brief Superpone el dibujo actual a la silueta azul del fotograma anterior.
 pub fn aplicar_cebolla(actual: &mut [Pixel], anterior: &[Pixel]) -> Result<(), Error> {
+    aplicar_silueta(actual, anterior, [78, 136, 240], 1)
+}
+
+fn aplicar_silueta(
+    actual: &mut [Pixel],
+    anterior: &[Pixel],
+    [r, g, b]: [u8; 3],
+    distancia: u8,
+) -> Result<(), Error> {
     if actual.len() != anterior.len() {
         return Err(Error::LongitudInvalida);
     }
@@ -534,9 +682,9 @@ pub fn aplicar_cebolla(actual: &mut [Pixel], anterior: &[Pixel]) -> Result<(), E
         if anterior[3] < 3 || pixel[3] == 255 {
             continue;
         }
-        let alfa = anterior[3] / 3;
+        let alfa = anterior[3] / (3 * distancia);
         if alfa > 0 {
-            let mut fondo = [78, 136, 240, alfa];
+            let mut fondo = [r, g, b, alfa];
             mezclar::<false>(&mut fondo, *pixel);
             *pixel = fondo;
         }

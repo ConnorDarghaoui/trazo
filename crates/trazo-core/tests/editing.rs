@@ -92,3 +92,18 @@ fn limitar_la_mascara_del_recorte_a_sus_dimensiones() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn conservar_muestreo_al_rotar_45_grados() -> Result<(), Error> {
+    let d = Dimensiones::crear(6, 6)?;
+    let m = Mascara::seleccionar(d, &[(0, 0), (5, 5)])?;
+    let colores = std::array::from_fn::<_, 36, _>(|i| [(i % 6) as u8, 0, 0, 255]);
+    let copia = m.copiar(&colores)?;
+    assert_eq!(
+        copia
+            .transformar(None, 1., 45.)?
+            .find(|&(x, y, _)| (x, y) == (1, 4)),
+        Some((1, 4, [3, 0, 0, 255]))
+    );
+    Ok(())
+}

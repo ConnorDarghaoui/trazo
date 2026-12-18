@@ -139,9 +139,14 @@ fn dibujar_trayectorias(
         Option<&Deformacion>,
     ),
 ) {
-    let mut poses = Vec::with_capacity(PASOS_TRAYECTORIA + 1);
-    for paso in 0..=PASOS_TRAYECTORIA {
-        let u = paso as f64 / PASOS_TRAYECTORIA as f64;
+    let pasos = if matches!(trayectoria, Trayectoria::Circular(_)) {
+        PASOS_TRAYECTORIA * 2
+    } else {
+        PASOS_TRAYECTORIA
+    };
+    let mut poses = Vec::with_capacity(pasos + 1);
+    for paso in 0..=pasos {
+        let u = paso as f64 / pasos as f64;
         let Ok(pose) = curva.pose_con_trayectoria(inicio, fin, u, trayectoria, anterior, posterior)
         else {
             return;
@@ -355,7 +360,21 @@ impl Pintura {
             ] {
                 ui.selectable_value(&mut a.trayectoria, camino, nombre);
             }
+            if ui
+                .selectable_label(
+                    matches!(a.trayectoria, Trayectoria::Circular(_)),
+                    "Circular",
+                )
+                .clicked()
+                && !matches!(a.trayectoria, Trayectoria::Circular(_))
+            {
+                a.trayectoria = Trayectoria::Circular(90);
+            }
         });
+        if let Trayectoria::Circular(grados) = &mut a.trayectoria {
+            ui.add(egui::Slider::new(grados, -270..=270).text("Ángulo del arco °"))
+                .on_hover_text("Cambia el signo para invertir el lado. Cero produce una recta.");
+        }
         if anterior != (a.destino, a.curva, a.trayectoria) {
             a.confirmar = false;
         }
@@ -461,6 +480,46 @@ impl Pintura {
 mod pruebas {
     use super::Pintura;
     use trazo_core::{AccionCapa, Deformacion, Error, TipoDeformacion};
+
+    #[test]
+    fn generar_movimiento_circular_con_dos_poses_sin_mover_nodos() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        let inicio = p.actual;
+        let a = Deformacion::crear(
+            p.dimensiones,
+            TipoDeformacion::Malla {
+                columnas: 1,
+                filas: 1,
+                bicubica: false,
+            },
+        )?;
+        p.editor
+            .cambiar_capa(inicio, AccionCapa::Deformar(Some(a.clone())))?;
+        p.duplicar_pose()?;
+        let fin = p.actual;
+        p.desplazar_pose(&a, [20, 0])?;
+        p.interpolacion.cantidad = 1;
+        p.interpolacion.trayectoria = trazo_core::Trayectoria::Circular(180);
+        p.interpolar()?;
+        let comparar = |p: &Pintura| -> Result<(), Error> {
+            let doc = p.editor.documento();
+            let medio = doc.en_tiempo(0, 1).ok_or(Error::DatosInvalidos)?;
+            let pose = doc
+                .capas(medio)?
+                .activa()
+                .deformacion
+                .as_ref()
+                .ok_or(Error::DatosInvalidos)?;
+            assert_eq!(pose.cambios(), &[[10, -10]; 4]);
+            Ok(())
+        };
+        comparar(&p)?;
+        p.historial(false);
+        assert_eq!(p.editor.documento().posicion(fin)?, 1);
+        p.historial(true);
+        comparar(&p)?;
+        Ok(())
+    }
 
     #[test]
     fn interpolar_desde_el_final_y_restaurar_cabezal() -> Result<(), Error> {

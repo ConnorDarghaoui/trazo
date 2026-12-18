@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::document::{Lote, Marca};
+use super::document::{Insercion, Lote, Marca, Traslado};
 use super::layers::Edicion;
 use super::tile::{Bloque, Clave};
 use super::{AccionCapa, Documento, Error, IdCapa, IdFotograma, LADO_BLOQUE_PX, Pixel};
@@ -46,6 +46,8 @@ struct Diferencia {
 /// @brief Operación reversible registrada en la cola de historial.
 enum Paso {
     Interpolar(Box<Lote>),
+    Insertar(Box<Insercion>),
+    Trasladar(Box<Traslado>, usize),
     Eliminar(Box<Documento>, IdFotograma, IdFotograma, usize),
     Trazo(IdFotograma, IdCapa, Vec<Diferencia>),
     Capas(IdFotograma, Box<Edicion>),
@@ -71,6 +73,8 @@ impl Paso {
         size_of::<Self>()
             + match self {
                 Self::Interpolar(lote) => lote.memoria_bytes(),
+                Self::Insertar(_) => size_of::<Insercion>(),
+                Self::Trasladar(_, bytes) => *bytes,
                 Self::Eliminar(_, _, _, bytes) => *bytes,
                 Self::Mover(..) | Self::Anexo(..) | Self::Tiempo(..) => 0,
                 Self::Capas(_, edicion) => edicion.memoria_bytes(),
@@ -260,6 +264,89 @@ impl<C: Compresor> Editor<C> {
         Ok(destino)
     }
 
+    /// @brief Inserta un fotograma vacío junto a la referencia con un solo paso de historial.
+    /// @param despues Inserta después si es verdadero y antes en caso contrario.
+    /// @return Identidad del fotograma nuevo.
+    pub fn insertar_fotograma(
+        &mut self,
+        referencia: IdFotograma,
+        despues: bool,
+    ) -> Result<IdFotograma, Error> {
+        self.registrar_insercion(self.documento.preparar_insercion(referencia, despues)?)
+    }
+
+    /// @brief Crea un dibujo vacío en un hueco existente sin desplazar las exposiciones.
+    /// @param tiempo Posición vacía desde cero en la pista.
+    /// @return Identidad del dibujo nuevo.
+    pub fn ocupar_hueco(&mut self, pista: u8, tiempo: usize) -> Result<IdFotograma, Error> {
+        self.registrar_insercion(self.documento.preparar_hueco(pista, tiempo)?)
+    }
+
+    fn registrar_insercion(&mut self, insercion: Insercion) -> Result<IdFotograma, Error> {
+        self.reservar(size_of::<Paso>() + size_of::<Insercion>())?;
+        self.documento.aplicar_insercion(&insercion, true)?;
+        let nuevo = insercion.nuevo;
+        self.registrar(Paso::Insertar(Box::new(insercion)));
+        Ok(nuevo)
+    }
+
+    /// @brief Mueve un dibujo a otra pista sin cambiar su identidad ni materializar sus píxeles.
+    /// @param tiempo Celda de destino desde cero.
+    /// @param despues Inserta tras la celda cuando contiene otro dibujo.
+    pub fn mover_entre_pistas(
+        &mut self,
+        id: IdFotograma,
+        pista: u8,
+        tiempo: usize,
+        despues: bool,
+    ) -> Result<(), Error> {
+        self.mover_entre_canales(id, &[id], pista, tiempo, despues)
+    }
+
+    /// @brief Traslada una selección a otro canal como una operación reversible.
+    /// @param id Fotograma del gesto, que también debe pertenecer a la selección.
+    /// @param tiempo Celda del canal de destino desde cero.
+    /// @param despues Inserta después si el destino está ocupado.
+    pub fn mover_entre_canales(
+        &mut self,
+        id: IdFotograma,
+        seleccion: &[IdFotograma],
+        canal: u8,
+        tiempo: usize,
+        despues: bool,
+    ) -> Result<(), Error> {
+        let traslado = self
+            .documento
+            .preparar_traslado(id, seleccion, canal, tiempo, despues)?;
+        self.registrar_traslado(traslado)
+    }
+
+    /// @brief Traslada un grupo a un borde de otro grupo en el mismo canal o en otro.
+    pub fn mover_grupo(
+        &mut self,
+        id: IdFotograma,
+        canal: u8,
+        tiempo: usize,
+        despues: bool,
+    ) -> Result<bool, Error> {
+        let Some(traslado) = self
+            .documento
+            .preparar_traslado_grupo(id, canal, tiempo, despues)?
+        else {
+            return Ok(false);
+        };
+        self.registrar_traslado(traslado)?;
+        Ok(true)
+    }
+
+    fn registrar_traslado(&mut self, mut traslado: Traslado) -> Result<(), Error> {
+        let bytes = traslado.memoria_bytes().max(self.documento.memoria_orden());
+        self.reservar(size_of::<Paso>() + bytes)?;
+        self.documento.aplicar_traslado(&mut traslado, true)?;
+        self.registrar(Paso::Trasladar(Box::new(traslado), bytes));
+        Ok(())
+    }
+
     /// @brief Reordena un dibujo dentro de su pista en un paso reversible.
     /// @param destino Tiempo ocupado, contado desde cero.
     /// @return Indica si cambió el orden.
@@ -385,6 +472,8 @@ impl<C: Compresor> Editor<C> {
         match paso {
             Paso::Interpolar(lote) => lote.aplicar(documento, avanzar)?,
             Paso::Eliminar(alterno, ..) => documento.intercambiar(alterno),
+            Paso::Insertar(i) => documento.aplicar_insercion(i, avanzar)?,
+            Paso::Trasladar(t, _) => documento.aplicar_traslado(t, avanzar)?,
             Paso::Anexo(id, copia, activa, nueva_pista) => {
                 if avanzar {
                     documento.anexar(*id, *copia, *activa, *nueva_pista)?
@@ -452,6 +541,14 @@ impl<C: Compresor> Editor<C> {
         };
         Some(match self.pasos.get(i)? {
             Paso::Interpolar(lote) => lote.inicio,
+            Paso::Trasladar(t, _) => t.id,
+            Paso::Insertar(i) => {
+                if rehacer {
+                    i.nuevo
+                } else {
+                    i.referencia
+                }
+            }
             Paso::Eliminar(_, antes, despues, _) => {
                 if rehacer {
                     *despues
@@ -471,6 +568,14 @@ impl<C: Compresor> Editor<C> {
                 }
             }
         })
+    }
+
+    /// @brief Posición vacía que quedará seleccionada al deshacer su ocupación.
+    pub fn hueco_al_deshacer(&self) -> Option<usize> {
+        match self.pasos.get(self.cursor.checked_sub(1)?)? {
+            Paso::Insertar(i) if i.hueco => usize::try_from(i.tiempo).ok(),
+            _ => None,
+        }
     }
 
     /// @brief Revierte el paso anterior al cursor.

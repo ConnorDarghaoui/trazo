@@ -24,6 +24,7 @@ use crate::icons::{self, iconos};
 const ANCHO: u16 = 512;
 const ALTO: u16 = 320;
 pub(crate) const TAMANO: [usize; 2] = [ANCHO as usize, ALTO as usize];
+const CURVA_PREDETERMINADA: [u8; 4] = [0, 100, 100, 0];
 const MAX_MUESTRAS: usize = 8192;
 const HISTORIAL_BYTES: usize = 16 * 1024 * 1024;
 
@@ -59,6 +60,8 @@ struct Gesto {
     radio: u16,
     region: Option<Region>,
     presion: f32,
+    respuesta: f32,
+    filtrado: Option<[f32; 2]>,
     puntos: Vec<Option<(u32, u32)>>,
 }
 
@@ -78,6 +81,8 @@ pub(crate) struct Pintura {
     color: [u8; 3],
     radio: u16,
     modo: Presion,
+    estabilizador: u8,
+    curva_presion: [u8; 4],
     edicion: Edicion,
     aviso: Option<Error>,
 }
@@ -115,6 +120,31 @@ fn localizar(area: Rect, pos: Pos2) -> Option<(u32, u32)> {
     ))
 }
 
+/// @brief Aplica el filtro del HTML a las coordenadas, sin modificar la presión.
+fn estabilizar(
+    anterior: &mut Option<[f32; 2]>,
+    punto: Option<(u32, u32)>,
+    respuesta: f32,
+) -> Option<(u32, u32)> {
+    let Some((x, y)) = punto else {
+        *anterior = None;
+        return None;
+    };
+    let [x, y] = [x as f32, y as f32];
+    let filtrado = anterior.get_or_insert([x, y]);
+    filtrado[0] += (x - filtrado[0]) * respuesta;
+    filtrado[1] += (y - filtrado[1]) * respuesta;
+    Some((filtrado[0].round() as u32, filtrado[1].round() as u32))
+}
+
+/// @brief Interpola los cuatro controles de presión equiespaciados del HTML.
+fn presion_simulada(curva: [u8; 4], t: f64) -> f32 {
+    let tramo = t.clamp(0., 1.) * 3.;
+    let i = (tramo as usize).min(2);
+    let f = tramo - i as f64;
+    ((f64::from(curva[i]) * (1. - f) + f64::from(curva[i + 1]) * f) / 100.) as f32
+}
+
 impl Pintura {
     /// @brief Crea el estado de pintura con un documento vacío de `512 × 320` y su textura.
     /// @param contexto Contexto `egui` donde registrar la textura del lienzo.
@@ -139,6 +169,8 @@ impl Pintura {
             color: [28, 35, 54],
             radio: 6,
             modo: Presion::Dispositivo,
+            estabilizador: 0,
+            curva_presion: CURVA_PREDETERMINADA,
             edicion: Edicion::default(),
             aviso: None,
         })
@@ -263,6 +295,11 @@ impl Pintura {
             return;
         }
         let destino = self.editor.destino_historial(rehacer);
+        let hueco = if rehacer {
+            None
+        } else {
+            self.editor.hueco_al_deshacer()
+        };
         let cambio = if rehacer {
             self.editor.rehacer()
         } else {
@@ -274,7 +311,14 @@ impl Pintura {
                 if let Some(id) = destino {
                     self.actual = id;
                 }
-                self.restaurar().err()
+                self.restaurar()
+                    .and_then(|()| {
+                        if let Some(t) = hueco {
+                            self.navegar(t)?;
+                        }
+                        Ok(())
+                    })
+                    .err()
             }
             Ok(false) => None,
             Err(error) => Some(error),
@@ -336,7 +380,7 @@ impl Pintura {
         Ok(())
     }
 
-    /// @brief Recorre cada segmento por longitud de arco con la curva lineal [0, 1, 1, 0].
+    /// @brief Recorre cada segmento por longitud de arco con la curva de presión por tramos.
     fn afinar(&mut self) -> Result<(), Error> {
         let gesto = self.gesto.as_mut().ok_or(Error::DatosInvalidos)?;
         let puntos = std::mem::take(&mut gesto.puntos);
@@ -360,6 +404,7 @@ impl Pintura {
                 self.previa[i..i + datos.len()].copy_from_slice(datos)
             })?;
         let mut recorrido = 0.;
+        let curva = self.curva_presion;
         for tramo in puntos.split(Option::is_none) {
             self.sellar(None, 0.)?;
             if let [Some(p)] = tramo {
@@ -372,7 +417,9 @@ impl Pintura {
                 let largo = distancia(par);
                 let pasos = x.abs_diff(*u).max(y.abs_diff(*v));
                 // Muestreo a un píxel solo en las puntas. El centro usa el interpolador normal.
-                let pasos = if recorrido >= longitud / 3. && recorrido + largo <= longitud * 2. / 3.
+                let pasos = if curva[1] == curva[2]
+                    && recorrido >= longitud / 3.
+                    && recorrido + largo <= longitud * 2. / 3.
                 {
                     1
                 } else {
@@ -380,7 +427,7 @@ impl Pintura {
                 };
                 for i in 0..=pasos {
                     let t = (recorrido + largo * f64::from(i) / f64::from(pasos)) / longitud;
-                    let fuerza = (3. * t.min(1. - t)).clamp(0., 1.) as f32;
+                    let fuerza = presion_simulada(curva, t);
                     let coord = |a: u32, b: u32| (a * (pasos - i) + b * i + pasos / 2) / pasos;
                     self.sellar(Some((coord(*x, *u), coord(*y, *v))), fuerza)?;
                 }
@@ -438,6 +485,9 @@ impl Pintura {
                 radio: self.radio,
                 region: None,
                 presion: 1.,
+                respuesta: (1. - (f32::from(self.estabilizador) / 100.).powf(0.62) * 0.94)
+                    .max(0.012),
+                filtrado: None,
                 puntos: Vec::new(),
             });
             self.aviso = None;
@@ -459,6 +509,12 @@ impl Pintura {
             return Ok(());
         }
         gesto.presion = fuerza;
+        let punto = if gesto.respuesta == 1. || fase == TouchPhase::End || fuerza == 0. {
+            gesto.filtrado = None;
+            punto
+        } else {
+            estabilizar(&mut gesto.filtrado, punto, gesto.respuesta)
+        };
         let punto = match self.edicion.regla {
             Some(regla) => punto.and_then(|p| regla.proyectar(gesto.inicio, p, self.dimensiones)),
             None => punto,
@@ -553,6 +609,7 @@ impl Pintura {
                 } if !self.en_trazo() => {
                     self.edicion.util = match tecla {
                         Key::B => Util::Pincel,
+                        Key::V => Util::Mover,
                         Key::E => Util::Borrador,
                         Key::M => Util::Rectangulo,
                         Key::L => Util::Lazo,
@@ -570,15 +627,20 @@ impl Pintura {
         Ok(())
     }
 
+    /// @brief Sustituye la textura por un texel transparente de 1×1.
+    fn subir_vacia(&mut self) {
+        if self.textura.resolution() != [1, 1] {
+            self.textura.set(
+                ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
+                TextureOptions::NEAREST,
+            );
+        }
+    }
+
     /// @brief Sustituye la textura del lienzo. La transparencia uniforme usa un texel.
     fn subir_completa(&mut self, datos: &[Pixel]) {
         if datos.iter().all(|p| *p == [0; 4]) {
-            if self.textura.resolution() != [1, 1] {
-                self.textura.set(
-                    ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
-                    TextureOptions::NEAREST,
-                );
-            }
+            self.subir_vacia();
         } else {
             self.textura.set(
                 ColorImage::from_rgba_unmultiplied(TAMANO, datos.as_flattened()),
@@ -587,16 +649,46 @@ impl Pintura {
         }
     }
 
+    /// @brief Indica si el instante visible carece de bloques pintados en todas las pistas.
+    fn instante_vacio(&self) -> bool {
+        let doc = self.editor.documento();
+        let t = self.tiempo.posicion;
+        (0..doc.pistas()).filter(|&p| doc.visible(p)).all(|p| {
+            doc.en_tiempo(p, t)
+                .and_then(|id| doc.capas(id).ok())
+                .is_none_or(|capas| {
+                    capas
+                        .lista()
+                        .iter()
+                        .filter(|c| c.visible && c.opacidad > 0 && c.activa_en_fotograma(t as u32))
+                        .all(|c| c.pixeles.contar_bloques() == 0)
+                })
+        })
+    }
+
     /// @brief Recompone la región pendiente y actualiza la textura de presentación.
     fn actualizar(&mut self) {
         let Some(r) = self.pendiente.take() else {
             return;
         };
         if self.usar_malla_gpu() {
+            if self
+                .editor
+                .documento()
+                .obtener_capa(self.actual)
+                .is_ok_and(|c| c.contar_bloques() == 0)
+            {
+                self.subir_vacia();
+                return;
+            }
             match self.raster_activo() {
                 Ok(datos) => self.subir_completa(&datos),
                 Err(error) => self.aviso = Some(error),
             }
+            return;
+        }
+        if !self.tiempo.cebolla && self.previa.is_empty() && self.instante_vacio() {
+            self.subir_vacia();
             return;
         }
         let (origen, tamano) = if self.textura.resolution() == TAMANO {
@@ -613,7 +705,11 @@ impl Pintura {
             (!self.previa.is_empty()).then_some((self.actual, self.previa.as_slice())),
             origen,
             tamano,
-            self.tiempo.cebolla,
+            if self.tiempo.cebolla {
+                self.tiempo.alcance_cebolla
+            } else {
+                Default::default()
+            },
         ) {
             Ok(datos) => datos,
             Err(error) => {
@@ -841,6 +937,11 @@ impl Pintura {
                     "Rectángulo (M)",
                 ),
                 (Util::Lazo, iconos::regular::LASSO, "Lazo (L)"),
+                (
+                    Util::Mover,
+                    iconos::regular::ARROWS_OUT_CARDINAL,
+                    "Mover (V)",
+                ),
                 (Util::Relleno, iconos::regular::PAINT_BUCKET, "Relleno (G)"),
                 (Util::Gotero, iconos::regular::EYEDROPPER, "Cuentagotas (I)"),
             ] {
@@ -886,6 +987,11 @@ impl Pintura {
             "Pincel"
         });
         ui.add(egui::Slider::new(&mut self.radio, 1..=128).text("Radio (px)"));
+        ui.add(
+            egui::Slider::new(&mut self.estabilizador, 0..=100)
+                .text("Estabilizador")
+                .suffix(" %"),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.label("Presión");
             ui.selectable_value(&mut self.modo, Presion::Dispositivo, "Auto")
@@ -895,6 +1001,19 @@ impl Pintura {
             ui.selectable_value(&mut self.modo, Presion::Simulada, "Simulada")
                 .on_hover_text("Afina los extremos al soltar");
         });
+        if self.modo == Presion::Simulada {
+            ui.collapsing("Curva de presión", |ui| {
+                for (i, valor) in self.curva_presion.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(["Inicio", "Primer tercio", "Segundo tercio", "Fin"][i]);
+                        ui.add(egui::DragValue::new(valor).range(0..=100).suffix(" %"));
+                    });
+                }
+                if ui.button("Restablecer curva").clicked() {
+                    self.curva_presion = CURVA_PREDETERMINADA;
+                }
+            });
+        }
         self.panel_malla(ui);
         if self.capas().is_ok_and(|c| c.activa().deformacion.is_some()) {
             return;
@@ -983,6 +1102,61 @@ mod pruebas {
             repeat: false,
             modifiers: Modifiers::COMMAND,
         }
+    }
+
+    #[test]
+    fn interpolar_presion_simulada_como_el_html() {
+        let curva = [20, 80, 20, 60];
+        for (t, esperada) in [
+            (0., 0.2),
+            (1. / 6., 0.5),
+            (1. / 3., 0.8),
+            (0.5, 0.5),
+            (2. / 3., 0.2),
+            (1., 0.6),
+        ] {
+            assert!((super::presion_simulada(curva, t) - esperada).abs() <= f32::EPSILON);
+        }
+        for i in 0..=3000 {
+            let t = f64::from(i) / 3000.;
+            let anterior = (3. * t.min(1. - t)).clamp(0., 1.) as f32;
+            assert_eq!(
+                super::presion_simulada(super::CURVA_PREDETERMINADA, t),
+                anterior
+            );
+        }
+    }
+
+    #[test]
+    fn estabilizar_el_gesto_sin_perder_el_extremo() -> Result<(), Error> {
+        let mut filtro = None;
+        assert_eq!(
+            super::estabilizar(&mut filtro, Some((0, 0)), 0.25),
+            Some((0, 0))
+        );
+        assert_eq!(
+            super::estabilizar(&mut filtro, Some((20, 8)), 0.25),
+            Some((5, 2))
+        );
+        assert_eq!(super::estabilizar(&mut filtro, None, 0.25), None);
+        assert_eq!(
+            super::estabilizar(&mut filtro, Some((20, 8)), 0.25),
+            Some((20, 8))
+        );
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        p.estabilizador = 100;
+        p.eventos(
+            area(),
+            &[
+                boton(30., true),
+                Event::PointerMoved(pos2(170., 40.)),
+                boton(170., false),
+            ],
+        )?;
+        assert_eq!(p.raster_activo()?[10 * TAMANO[0] + 80][3], 255);
+        p.historial(false);
+        assert!(!p.tiene_cambios());
+        Ok(())
     }
 
     #[test]

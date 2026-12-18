@@ -17,6 +17,16 @@ def segmento(tipo, datos):
 
 
 binario = Path(sys.argv[1]).resolve(strict=True)
+if sys.platform == "win32":
+    with binario.open("rb") as archivo:
+        archivo.seek(0x3C)
+        pe, = struct.unpack("<I", archivo.read(4))
+        archivo.seek(pe)
+        assert archivo.read(4) == b"PE\0\0"
+        archivo.seek(pe + 24 + 68)
+        subsistema, = struct.unpack("<H", archivo.read(2))
+        assert subsistema == 2, "Se esperaba el subsistema gráfico de Windows"
+
 pixel = bytes([20, 40, 60, 128])
 firma = b"\x89PNG\r\n\x1a\n"
 png = (

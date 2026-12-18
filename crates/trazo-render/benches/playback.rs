@@ -54,7 +54,17 @@ fn main() -> Result<(), Error> {
     for (cebolla, franjas) in [(false, false), (true, false), (true, true)] {
         let mostrar = |i: usize| -> Result<(), Error> {
             let actual = if franjas {
-                MotorCpu.presentar_tiempo(&doc, i, None, [0, 0], [512, 320], true)?
+                MotorCpu.presentar_tiempo(
+                    &doc,
+                    i,
+                    None,
+                    [0, 0],
+                    [512, 320],
+                    trazo_render::Cebolla {
+                        anteriores: 1,
+                        futuros: 0,
+                    },
+                )?
             } else {
                 let mut actual = componer(i)?;
                 if cebolla && i > 0 {

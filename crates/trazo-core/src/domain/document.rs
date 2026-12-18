@@ -52,6 +52,34 @@ struct Canal {
     fotogramas: Vec<Fotograma>,
 }
 
+/// @brief Diferencias del montaje al insertar un dibujo junto a otro.
+pub(super) struct Insercion {
+    pub(super) referencia: IdFotograma,
+    pub(super) nuevo: IdFotograma,
+    sitio: usize,
+    pub(super) hueco: bool,
+    pub(super) tiempo: u32,
+    marca: Marca,
+    anterior: Marca,
+    posterior: Marca,
+}
+
+/// @brief Orden y marcas alternos de un traslado. Los bloques permanecen en sus fotogramas.
+pub(super) struct Traslado {
+    pub(super) id: IdFotograma,
+    orden: Vec<usize>,
+    marcas: Vec<Marca>,
+    reemplazo: Option<IdFotograma>,
+}
+
+impl Traslado {
+    pub(super) fn memoria_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.orden.capacity() * size_of::<usize>()
+            + self.marcas.capacity() * size_of::<Marca>()
+    }
+}
+
 /// @brief Documento con un canal inicial cuyos identificadores no se reutilizan.
 pub struct Documento {
     pub(super) serie_capa: u32,
@@ -290,6 +318,348 @@ impl Documento {
         std::mem::swap(self, otra);
         self.secuencia = secuencia;
         self.serie_capa = serie_capa;
+    }
+
+    /// @brief Reubica una selección de un canal en orden cronológico.
+    pub(super) fn preparar_traslado(
+        &self,
+        id: IdFotograma,
+        seleccion: &[IdFotograma],
+        canal: u8,
+        tiempo: usize,
+        despues: bool,
+    ) -> Result<Traslado, Error> {
+        self.capas(id)?;
+        let origen = self.marcas[id.0].pista;
+        if origen == canal || canal >= self.pistas() || tiempo >= MAX_FOTOGRAMAS {
+            return Err(Error::DatosInvalidos);
+        }
+        let mut elegidos = [false; MAX_FOTOGRAMAS];
+        for &foto in seleccion {
+            self.capas(foto)?;
+            if self.marcas[foto.0].pista != origen || elegidos[foto.0] {
+                return Err(Error::DatosInvalidos);
+            }
+            elegidos[foto.0] = true;
+        }
+        if !elegidos[id.0] {
+            return Err(Error::DatosInvalidos);
+        }
+        let mut movidos = Vec::new();
+        movidos
+            .try_reserve_exact(seleccion.len())
+            .map_err(|_| Error::SinMemoria)?;
+        movidos.extend(self.orden.iter().copied().filter(|&i| elegidos[i]));
+
+        let original = self.inicio_pista(origen).ok_or(Error::DatosInvalidos)?;
+        let inicial = self.marcas[original];
+        let huecos_iniciales: u16 = self
+            .orden
+            .iter()
+            .copied()
+            .filter(|&i| self.marcas[i].pista == origen)
+            .take_while(|&i| elegidos[i])
+            .map(|i| self.marcas[i].espacio)
+            .sum();
+        let quedan = self
+            .orden
+            .iter()
+            .any(|&i| self.marcas[i].pista == origen && !elegidos[i]);
+        let reemplazo = if !quedan || huecos_iniciales > 0 {
+            Some(IdFotograma(
+                self.contar_fotogramas(),
+                self.secuencia.checked_add(1).ok_or(Error::SinMemoria)?,
+            ))
+        } else {
+            None
+        };
+        let cantidad = self.contar_fotogramas() + usize::from(reemplazo.is_some());
+        if cantidad > MAX_FOTOGRAMAS {
+            return Err(Error::PresupuestoInsuficiente);
+        }
+        let mut marcas = Vec::new();
+        marcas
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        marcas.extend_from_slice(&self.marcas);
+        if reemplazo.is_some() {
+            marcas.push(Marca {
+                espacio: 0,
+                ..inicial
+            });
+        }
+
+        let duracion = self.duracion(canal);
+        let (referencia, lado_despues, mut marca, unidos, crecimiento) = if tiempo >= duracion {
+            let i = self
+                .orden
+                .iter()
+                .copied()
+                .rfind(|&i| self.marcas[i].pista == canal)
+                .ok_or(Error::DatosInvalidos)?;
+            marcas[i].espacio +=
+                u16::try_from(tiempo - duracion).map_err(|_| Error::DatosInvalidos)?;
+            (
+                i,
+                true,
+                Marca {
+                    pista: canal,
+                    ..Marca::default()
+                },
+                false,
+                tiempo - duracion + movidos.len(),
+            )
+        } else {
+            let plan = if let Some(objetivo) = self.en_tiempo(canal, tiempo) {
+                self.planificar_insercion(objetivo, despues)?
+            } else {
+                self.preparar_hueco(canal, tiempo)?
+            };
+            marcas[plan.referencia.0] = plan.posterior;
+            let mut marca = plan.marca;
+            let crecimiento = if plan.hueco {
+                let libres = usize::from(marca.espacio) + 1;
+                marca.espacio = marca.espacio.saturating_sub(
+                    u16::try_from(movidos.len() - 1).map_err(|_| Error::DatosInvalidos)?,
+                );
+                movidos.len().saturating_sub(libres)
+            } else {
+                movidos.len()
+            };
+            let unidos = marca.unir || (!plan.hueco && !despues && plan.posterior.unir);
+            (
+                plan.referencia.0,
+                plan.hueco || despues,
+                marca,
+                unidos,
+                crecimiento,
+            )
+        };
+        if duracion + crecimiento > MAX_FOTOGRAMAS {
+            return Err(Error::PresupuestoInsuficiente);
+        }
+        let espacio = std::mem::take(&mut marca.espacio);
+        for (n, &i) in movidos.iter().enumerate() {
+            marcas[i] = Marca {
+                unir: if n == 0 { marca.unir } else { unidos },
+                oculta: n == 0 && marca.oculta,
+                espacio: if n + 1 == movidos.len() { espacio } else { 0 },
+                ..marca
+            };
+        }
+
+        let mut orden = Vec::new();
+        orden
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        for actual in 0..self.pistas() {
+            let mut previo = None;
+            let mut nuevo_grupo = false;
+            if actual == origen
+                && let Some(vacio) = reemplazo
+            {
+                previo = Some(vacio.0);
+                orden.push(vacio.0);
+            }
+            for &i in self
+                .orden
+                .iter()
+                .filter(|&&i| self.marcas[i].pista == actual)
+            {
+                if actual == origen {
+                    nuevo_grupo |= !self.marcas[i].unir;
+                    if elegidos[i] {
+                        if let Some(previo) = previo {
+                            marcas[previo].espacio += self.marcas[i].espacio;
+                        }
+                        // El dibujo de reemplazo mantiene el comienzo del primer grupo.
+                        if i == original && reemplazo.is_some() {
+                            nuevo_grupo = false;
+                        }
+                        continue;
+                    }
+                    marcas[i].oculta = previo.is_none() && inicial.oculta;
+                    marcas[i].unir = previo.is_some() && !nuevo_grupo;
+                    previo = Some(i);
+                    nuevo_grupo = false;
+                }
+                if i == referencia && !lado_despues {
+                    orden.extend_from_slice(&movidos);
+                }
+                orden.push(i);
+                if i == referencia && lado_despues {
+                    orden.extend_from_slice(&movidos);
+                }
+            }
+        }
+        validar_marcas(orden.iter().map(|&i| marcas[i]))?;
+        Ok(Traslado {
+            id,
+            orden,
+            marcas,
+            reemplazo,
+        })
+    }
+
+    /// @brief Traslada un grupo completo, con sus huecos, al borde de otro grupo.
+    pub(super) fn preparar_traslado_grupo(
+        &self,
+        id: IdFotograma,
+        canal: u8,
+        tiempo: usize,
+        despues: bool,
+    ) -> Result<Option<Traslado>, Error> {
+        self.capas(id)?;
+        if canal >= self.pistas() || tiempo >= MAX_FOTOGRAMAS {
+            return Err(Error::DatosInvalidos);
+        }
+        let origen = self.marcas[id.0].pista;
+        let rango = self.grupo(id)?;
+        let mut movidos = Vec::new();
+        movidos
+            .try_reserve_exact(rango.len())
+            .map_err(|_| Error::SinMemoria)?;
+        movidos.extend(
+            self.recorrer_pista(origen, rango.clone())
+                .flatten()
+                .map(IdFotograma::indice),
+        );
+        if movidos.len() < 2 {
+            return Err(Error::DatosInvalidos);
+        }
+        let primero = self.fotograma(movidos[0])?;
+        let duracion = self.duracion(canal);
+        let (ancla, despues, hueco) = if tiempo >= duracion {
+            let ultimo = self
+                .orden
+                .iter()
+                .copied()
+                .rfind(|&i| self.marcas[i].pista == canal)
+                .ok_or(Error::DatosInvalidos)?;
+            (ultimo, true, tiempo - duracion)
+        } else {
+            let objetivo = self
+                .recorrer_pista(canal, 0..tiempo + 1)
+                .flatten()
+                .last()
+                .ok_or(Error::DatosInvalidos)?;
+            let grupo = self.grupo(objetivo)?;
+            let despues = despues || self.posicion(objetivo)? != tiempo;
+            let borde = if despues {
+                self.recorrer_pista(canal, grupo).flatten().last()
+            } else {
+                self.en_tiempo(canal, grupo.start)
+            };
+            (borde.ok_or(Error::DatosInvalidos)?.0, despues, 0)
+        };
+        if movidos.contains(&ancla) {
+            return Ok(None);
+        }
+        let reemplazo = if self.duracion(origen) == rango.len() && origen != canal {
+            Some(IdFotograma(
+                self.contar_fotogramas(),
+                self.secuencia.checked_add(1).ok_or(Error::SinMemoria)?,
+            ))
+        } else {
+            None
+        };
+        let cantidad = self.contar_fotogramas() + usize::from(reemplazo.is_some());
+        let duracion_final = if origen == canal {
+            duracion + hueco
+        } else {
+            duracion + rango.len() + hueco
+        };
+        if cantidad > MAX_FOTOGRAMAS || duracion_final > MAX_FOTOGRAMAS {
+            return Err(Error::PresupuestoInsuficiente);
+        }
+        let mut orden = Vec::new();
+        let mut marcas = Vec::new();
+        orden
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        marcas
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        marcas.extend_from_slice(&self.marcas);
+        let mut retirar = [false; MAX_FOTOGRAMAS];
+        for &i in &movidos {
+            retirar[i] = true;
+            marcas[i].pista = canal;
+        }
+        let extra = u16::try_from(hueco).map_err(|_| Error::DatosInvalidos)?;
+        marcas[ancla].espacio = marcas[ancla]
+            .espacio
+            .checked_add(extra)
+            .ok_or(Error::DatosInvalidos)?;
+        if reemplazo.is_some() {
+            marcas.push(Marca {
+                pista: origen,
+                ..Marca::default()
+            });
+        }
+        for c in 0..self.pistas() {
+            let inicio = orden.len();
+            for &i in &self.orden {
+                if self.marcas[i].pista != c || retirar[i] {
+                    continue;
+                }
+                if i == ancla && !despues {
+                    orden.extend_from_slice(&movidos);
+                }
+                orden.push(i);
+                if i == ancla && despues {
+                    orden.extend_from_slice(&movidos);
+                }
+            }
+            if c == origen
+                && let Some(vacio) = reemplazo
+            {
+                orden.push(vacio.0);
+            }
+            let oculto = !self.visible(c);
+            for (n, &i) in orden[inicio..].iter().enumerate() {
+                marcas[i].oculta = n == 0 && oculto;
+            }
+        }
+        validar_marcas(orden.iter().map(|&i| marcas[i]))?;
+        Ok(Some(Traslado {
+            id: primero,
+            orden,
+            marcas,
+            reemplazo,
+        }))
+    }
+
+    pub(super) fn memoria_orden(&self) -> usize {
+        size_of::<Traslado>()
+            + self.orden.capacity() * size_of::<usize>()
+            + self.marcas.capacity() * size_of::<Marca>()
+    }
+
+    pub(super) fn aplicar_traslado(
+        &mut self,
+        traslado: &mut Traslado,
+        avanzar: bool,
+    ) -> Result<(), Error> {
+        if let Some(vacio) = traslado.reemplazo {
+            if avanzar {
+                let dimensiones = self.capas(traslado.id)?.dimensiones();
+                self.canal
+                    .fotogramas
+                    .try_reserve(1)
+                    .map_err(|_| Error::SinMemoria)?;
+                self.canal.fotogramas.push(Fotograma {
+                    serie: vacio.1,
+                    base: Capas::inicial(Capa::crear(dimensiones)),
+                });
+                self.secuencia = self.secuencia.max(vacio.1);
+            } else {
+                self.canal.fotogramas.pop();
+            }
+        }
+        std::mem::swap(&mut self.orden, &mut traslado.orden);
+        std::mem::swap(&mut self.marcas, &mut traslado.marcas);
+        Ok(())
     }
 
     /// @brief Desplaza un dibujo entre dos tiempos sin mover espacios, grupos ni otras pistas.
@@ -662,19 +1032,198 @@ impl Documento {
         } else {
             Capas::inicial(Capa::crear(origen.dimensiones()))
         };
+        self.anexar_base(
+            nuevo,
+            base,
+            Marca {
+                pista,
+                ..Marca::default()
+            },
+        )
+    }
+
+    fn anexar_base(&mut self, nuevo: IdFotograma, base: Capas, marca: Marca) -> Result<(), Error> {
         self.orden.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         self.marcas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         let fotogramas = &mut self.canal.fotogramas;
         fotogramas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         self.orden.push(fotogramas.len());
-        self.marcas.push(Marca {
-            pista,
-            ..Marca::default()
-        });
+        self.marcas.push(marca);
         fotogramas.push(Fotograma {
             base,
             serie: nuevo.1,
         });
+        Ok(())
+    }
+
+    pub(super) fn preparar_insercion(
+        &self,
+        referencia: IdFotograma,
+        despues: bool,
+    ) -> Result<Insercion, Error> {
+        // Un extremo máximo no puede trasladarse al ampliar el montaje.
+        if self
+            .canal
+            .fotogramas
+            .iter()
+            .flat_map(|f| f.base.lista())
+            .any(|c| c.exposicion.is_some_and(|e| e.fin() == u32::MAX))
+        {
+            return Err(Error::DatosInvalidos);
+        }
+        self.planificar_insercion(referencia, despues)
+    }
+
+    fn planificar_insercion(
+        &self,
+        referencia: IdFotograma,
+        despues: bool,
+    ) -> Result<Insercion, Error> {
+        let tiempo = self.posicion(referencia)?;
+        let anterior = self.marcas[referencia.0];
+        let sitio = self
+            .orden
+            .iter()
+            .position(|&i| i == referencia.0)
+            .ok_or(Error::FotogramaInexistente)?;
+        let mut marca = Marca {
+            pista: anterior.pista,
+            unir: anterior.unir,
+            ..Marca::default()
+        };
+        let mut posterior = anterior;
+        let tiene_siguiente_en_grupo =
+            self.grupo(referencia)?.end > tiempo + 1 + usize::from(anterior.espacio);
+        if despues {
+            marca.unir |= tiene_siguiente_en_grupo;
+            marca.espacio = anterior.espacio;
+            posterior.espacio = 0;
+        } else {
+            posterior.unir |= tiene_siguiente_en_grupo;
+            if self.inicio_pista(anterior.pista) == Some(referencia.0) {
+                marca.oculta = anterior.oculta;
+                posterior.oculta = false;
+            }
+        }
+        let tiempo =
+            u32::try_from(tiempo + usize::from(despues)).map_err(|_| Error::DatosInvalidos)?;
+        let serie = self.secuencia.checked_add(1).ok_or(Error::SinMemoria)?;
+        Ok(Insercion {
+            referencia,
+            nuevo: IdFotograma(self.contar_fotogramas(), serie),
+            sitio: sitio + usize::from(despues),
+            hueco: false,
+            tiempo,
+            marca,
+            anterior,
+            posterior,
+        })
+    }
+
+    /// @brief Divide el espacio de una marca sin desplazar los tiempos posteriores.
+    pub(super) fn preparar_hueco(&self, pista: u8, tiempo: usize) -> Result<Insercion, Error> {
+        if tiempo >= self.duracion(pista) {
+            return Err(Error::FueraDelLienzo);
+        }
+        let mut cursor = 0;
+        for (sitio, &i) in self.orden.iter().enumerate() {
+            let anterior = self.marcas[i];
+            if anterior.pista != pista {
+                continue;
+            }
+            let fin = cursor + 1 + usize::from(anterior.espacio);
+            if tiempo == cursor {
+                return Err(Error::DatosInvalidos);
+            }
+            if tiempo < fin {
+                let referencia = self.fotograma(i)?;
+                let serie = self.secuencia.checked_add(1).ok_or(Error::SinMemoria)?;
+                let antes =
+                    u16::try_from(tiempo - cursor - 1).map_err(|_| Error::DatosInvalidos)?;
+                let despues = anterior.espacio - antes - 1;
+                return Ok(Insercion {
+                    referencia,
+                    nuevo: IdFotograma(self.contar_fotogramas(), serie),
+                    sitio: sitio + 1,
+                    hueco: true,
+                    tiempo: u32::try_from(tiempo).map_err(|_| Error::DatosInvalidos)?,
+                    anterior,
+                    posterior: Marca {
+                        espacio: antes,
+                        ..anterior
+                    },
+                    marca: Marca {
+                        pista,
+                        espacio: despues,
+                        unir: anterior.unir || self.grupo(referencia)?.end > fin,
+                        ..Marca::default()
+                    },
+                });
+            }
+            cursor = fin;
+        }
+        Err(Error::DatosInvalidos)
+    }
+
+    pub(super) fn aplicar_insercion(
+        &mut self,
+        insercion: &Insercion,
+        avanzar: bool,
+    ) -> Result<(), Error> {
+        let Insercion {
+            referencia,
+            nuevo,
+            sitio,
+            hueco,
+            tiempo,
+            marca,
+            anterior,
+            posterior,
+        } = *insercion;
+        if avanzar {
+            if self.contar_fotogramas() >= MAX_FOTOGRAMAS {
+                return Err(Error::PresupuestoInsuficiente);
+            }
+            if hueco {
+                let dimensiones = self.capas(referencia)?.dimensiones();
+                self.anexar_base(nuevo, Capas::inicial(Capa::crear(dimensiones)), marca)?;
+            } else {
+                self.anexar(referencia, nuevo, None, false)?;
+            }
+            self.secuencia = self.secuencia.max(nuevo.1);
+            self.orden[sitio..].rotate_right(1);
+            self.marcas[nuevo.0] = marca;
+            self.marcas[referencia.0] = posterior;
+        } else {
+            self.orden[sitio..].rotate_left(1);
+            self.retirar_ultimo();
+            self.marcas[referencia.0] = anterior;
+        }
+        if hueco {
+            return Ok(());
+        }
+        for capa in self
+            .canal
+            .fotogramas
+            .iter_mut()
+            .flat_map(|f| &mut f.base.lista)
+        {
+            if let Some(exposicion) = capa.exposicion {
+                let desplazar = |n| {
+                    if avanzar && n >= tiempo {
+                        n + 1
+                    } else if !avanzar && n > tiempo {
+                        n - 1
+                    } else {
+                        n
+                    }
+                };
+                capa.exposicion = Some(super::Exposicion::crear(
+                    desplazar(exposicion.inicio()),
+                    desplazar(exposicion.fin()),
+                )?);
+            }
+        }
         Ok(())
     }
 

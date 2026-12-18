@@ -64,7 +64,7 @@ impl fmt::Display for Error {
             Self::SinMemoria => "No se pudo reservar memoria",
             Self::PresupuestoInsuficiente => "La operación supera el presupuesto del historial",
             Self::DatosInvalidos => "Diferencia de bloque inválida",
-            Self::PosesIncompatibles => "Revisa la pista, la capa y la geometría de las poses",
+            Self::PosesIncompatibles => "Revisa el canal, la capa y la geometría de las poses",
             Self::ConfirmacionNecesaria => "Confirma el reemplazo de poses intermedias",
         })
     }

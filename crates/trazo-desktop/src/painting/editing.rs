@@ -18,6 +18,7 @@ pub(super) enum Util {
     Relleno,
     Gotero,
     Pegar,
+    Mover,
     Perspectiva,
     Circular,
     Paralela,
@@ -203,6 +204,53 @@ impl Pintura {
         self.restaurar()
     }
 
+    /// @brief Traslada la selección o capa con un solo paso reversible.
+    fn mover(&mut self, origen: Punto, destino: Punto) -> Result<(), Error> {
+        if origen == destino {
+            return Ok(());
+        }
+        let capa = self.capas()?.activa();
+        if !capa.visible
+            || capa.deformacion.is_some()
+            || !capa.activa_en_fotograma(self.tiempo.posicion as u32)
+        {
+            return Err(Error::CapaInvalida);
+        }
+        let datos = self.raster_activo()?;
+        let (ancho, alto) = (u32::from(ANCHO), u32::from(ALTO));
+        let dx = i64::from(destino.0) - i64::from(origen.0);
+        let dy = i64::from(destino.1) - i64::from(origen.1);
+        let trasladar = |v, delta, limite| {
+            u32::try_from(i64::from(v) + delta)
+                .ok()
+                .filter(|&n| n < limite)
+        };
+        let seleccionada = |p| self.edicion.mascara.as_ref().is_none_or(|m| m.contiene(p));
+        let elegidos = || {
+            (0..alto)
+                .flat_map(|y| (0..ancho).map(move |x| (x, y)))
+                .filter(|&p| seleccionada(p))
+        };
+        let leer = |(x, y): (u32, u32)| datos[(y * ancho + x) as usize];
+        let limpiar = elegidos()
+            .filter(|&p| leer(p) != [0; 4])
+            .map(|(x, y)| (x, y, [0; 4]));
+        let colocar = elegidos().filter_map(|p| {
+            let tinta = leer(p);
+            if tinta[3] == 0 {
+                return None;
+            }
+            let q = (trasladar(p.0, dx, ancho)?, trasladar(p.1, dy, alto)?);
+            let fondo = if seleccionada(q) { [0; 4] } else { leer(q) };
+            Some((q.0, q.1, trazo_render::superponer_pixel(fondo, tinta)))
+        });
+        if self.editor.trazar(self.actual, limpiar.chain(colocar))? {
+            self.edicion.deseleccionar();
+            self.restaurar()?;
+        }
+        Ok(())
+    }
+
     /// @brief Ejecuta la herramienta no pictórica al soltar el puntero sobre `ruta`.
     /// @param ruta Puntos capturados durante el gesto.
     /// @return `Ok(())` o `Error`.
@@ -249,6 +297,7 @@ impl Pintura {
                 }
             }
             Util::Pegar => self.pegar(Some(b))?,
+            Util::Mover => self.mover(a, b)?,
             Util::Pincel | Util::Borrador => return Err(Error::DatosInvalidos),
             util => {
                 e.regla = Some(match util {
@@ -280,6 +329,9 @@ impl Pintura {
             && e.origen.is_none()
             && let Some(p) = punto
         {
+            if e.util == Util::Mover && e.mascara.as_ref().is_some_and(|m| !m.contiene(p)) {
+                return Ok(());
+            }
             e.origen = Some(origen);
             e.ruta = if e.util == Util::Lazo {
                 vec![p]
@@ -409,6 +461,28 @@ mod pruebas {
         p.edicion.util = util;
         p.editar(Origen::Raton, TouchPhase::Start, Some(a))?;
         p.editar(Origen::Raton, TouchPhase::End, Some(b))
+    }
+
+    #[test]
+    fn mover_seleccion_con_alfa_y_deshacer_en_un_paso() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        p.editor.trazar(
+            p.actual,
+            [(0, 0, [255, 0, 0, 128]), (1, 0, [0, 0, 255, 255])],
+        )?;
+        arrastrar(&mut p, Util::Rectangulo, (0, 0), (0, 0))?;
+        arrastrar(&mut p, Util::Mover, (0, 0), (1, 0))?;
+        assert_eq!(p.raster_activo()?[..2], [[0; 4], [128, 0, 127, 255]]);
+        p.historial(false);
+        assert_eq!(
+            p.raster_activo()?[..2],
+            [[255, 0, 0, 128], [0, 0, 255, 255]]
+        );
+        p.historial(true);
+        assert_eq!(p.raster_activo()?[..2], [[0; 4], [128, 0, 127, 255]]);
+        arrastrar(&mut p, Util::Mover, (1, 0), (3, 0))?;
+        assert_eq!(p.raster_activo()?[3], [128, 0, 127, 255]);
+        Ok(())
     }
 
     #[test]

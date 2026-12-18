@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! @file main.rs
 //! @brief Punto de entrada de la aplicación de escritorio.
 

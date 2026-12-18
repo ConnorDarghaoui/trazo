@@ -349,3 +349,42 @@ fn reabrir_intermedios_en_orden_temporal() -> Resultado {
     }
     Ok(())
 }
+
+#[test]
+fn guardar_inserciones_en_orden_de_tiempo() -> Resultado {
+    use trazo_core::{Documento, Editor, Marca, SinCompresion};
+    use trazo_io::{abrir_animacion, guardar_animacion};
+
+    let dim = Dimensiones::crear(4, 4)?;
+    let doc = Documento::crear(dim);
+    let origen = doc.primero();
+    let mut editor = Editor::crear(doc, SinCompresion, 1 << 20);
+    editor.trazar(origen, [(0, 0, [12, 40, 90, 255])])?;
+    let otra = editor.crear_pista(origen)?;
+    editor.trazar(otra, [(2, 0, [40, 12, 90, 255])])?;
+    editor.cambiar_marca(
+        origen,
+        Marca {
+            espacio: 2,
+            ..Marca::default()
+        },
+    )?;
+    let destino = editor.insertar_fotograma(origen, false)?;
+    assert_eq!(editor.documento().posicion(destino)?, 0);
+    let hueco = editor.ocupar_hueco(0, 2)?;
+    editor.mover_entre_pistas(hueco, 1, 0, true)?;
+    let instantanea = editor.documento().capturar(24)?;
+    let dir = tempdir()?;
+    let ruta = dir.path().join("montaje.trazo");
+    guardar_animacion(&ruta, &instantanea, None, || false)?;
+    let lectura = abrir_animacion(&ruta, dim)?;
+    assert!(lectura == instantanea);
+    let doc = Documento::desde_animacion(&lectura);
+    assert_eq!(doc.duracion(0), 3);
+    let id = doc.en_tiempo(0, 1).ok_or("Falta el dibujo original")?;
+    let nuevo = doc.en_tiempo(1, 1).ok_or("Falta el dibujo trasladado")?;
+    assert_eq!(doc.en_tiempo(0, 2), None);
+    assert_eq!(doc.obtener_capa(nuevo)?.leer_pixel(0, 0)?, [0; 4]);
+    assert_eq!(doc.obtener_capa(id)?.leer_pixel(0, 0)?, [12, 40, 90, 255]);
+    Ok(())
+}

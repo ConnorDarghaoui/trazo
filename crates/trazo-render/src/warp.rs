@@ -79,10 +79,39 @@ impl MotorCpu {
                     if area == 0.0 {
                         continue;
                     }
+                    let inv_area = 1.0 / area;
+                    let dr_dx = ac[1] * inv_area;
+                    let dt_dx = -ab[1] * inv_area;
+                    let ds_dx = dr_dx + dt_dx;
+                    let recortar = |mut lo: f32, mut hi: f32, val0: f32, slope: f32, lim: f32| {
+                        // Resuelve val0 + slope * c >= lim en [lo, hi].
+                        if slope > 0.0 {
+                            lo = lo.max((lim - val0) / slope);
+                        } else if slope < 0.0 {
+                            hi = hi.min((lim - val0) / slope);
+                        } else if val0 < lim {
+                            return (1.0, 0.0);
+                        }
+                        (lo, hi)
+                    };
                     // El mismo centro de píxel debe dar el mismo resultado en cualquier recorte.
                     for fila in filas {
                         let fila_base = (fila - y) * ancho;
-                        for col in cols.clone() {
+                        let py = fila as f32 + 0.5 - a[1];
+                        let px0 = 0.5 - a[0];
+                        let r0 = (px0 * ac[1] - py * ac[0]) * inv_area;
+                        let t0 = (ab[0] * py - ab[1] * px0) * inv_area;
+                        let mut lo = cols.start as f32;
+                        let mut hi = (cols.end - 1) as f32;
+                        (lo, hi) = recortar(lo, hi, r0, dr_dx, -1e-5);
+                        (lo, hi) = recortar(lo, hi, t0, dt_dx, -1e-5);
+                        (lo, hi) = recortar(lo, hi, -(r0 + t0), -ds_dx, -1.00001);
+                        if lo > hi {
+                            continue;
+                        }
+                        let c_ini = (lo.floor() as usize).max(cols.start);
+                        let c_fin = ((hi.ceil() as usize) + 1).min(cols.end);
+                        for col in c_ini..c_fin {
                             let ap = restar([col as f32 + 0.5, fila as f32 + 0.5], a);
                             let r = cruz(ap, ac) / area;
                             let t = cruz(ab, ap) / area;

@@ -147,7 +147,7 @@ impl Mascara {
                     let t =
                         (f64::from(y) + 0.5 - f64::from(a.1)) / (f64::from(b.1) - f64::from(a.1));
                     let x = f64::from(a.0) + t * (f64::from(b.0) - f64::from(a.0));
-                    cortes.push((x - 0.5).ceil().max(0.) as u32);
+                    cortes.push((x - 0.5).ceil().clamp(0., f64::from(d.ancho_px())) as u32);
                 }
                 a = b;
             }
@@ -368,8 +368,9 @@ impl Recorte {
         let ry = escala * (s.abs() * f64::from(ancho) + c.abs() * f64::from(alto)) / 2.;
         let columnas = limites(cx, rx, d.ancho_px());
         Ok(limites(cy, ry, d.alto_px()).flat_map(move |y| {
+            let v = (f64::from(y) - cy) / escala;
             columnas.clone().filter_map(move |x| {
-                let (u, v) = ((f64::from(x) - cx) / escala, (f64::from(y) - cy) / escala);
+                let u = (f64::from(x) - cx) / escala;
                 let a = (sx + c * u + s * v + 0.5).floor();
                 let b = (sy - s * u + c * v + 0.5).floor();
                 if a < 0. || b < 0. || a >= f64::from(ancho) || b >= f64::from(alto) {

@@ -414,3 +414,51 @@ fn rechazar_extremos_caducados_al_buscar_vecinos() -> Result<(), Error> {
     assert_eq!(doc.poses_vecinas(b, antiguo, id, tipo), (None, None));
     Ok(())
 }
+
+#[test]
+fn trasladar_en_recta_y_semicirculo_sin_deformar_la_capa() -> Result<(), Error> {
+    let d = Dimensiones::crear(64, 64)?;
+    let a = Deformacion::crear(
+        d,
+        TipoDeformacion::Malla {
+            columnas: 1,
+            filas: 1,
+            bicubica: false,
+        },
+    )?;
+    let b = a.mover(&[0, 1, 2, 3], [20, 0])?;
+    let pose = |s, tray| Interpolacion::Lineal.pose_con_trayectoria(&a, &b, s, tray, None, None);
+    assert_eq!(pose(0.5, Trayectoria::Lineal)?.cambios(), &[[10, 0]; 4]);
+    assert_eq!(
+        pose(0.5, Trayectoria::Circular(180))?.cambios(),
+        &[[10, -10]; 4]
+    );
+    assert_eq!(
+        pose(0.5, Trayectoria::Circular(-180))?.cambios(),
+        &[[10, 10]; 4]
+    );
+    assert_eq!(
+        pose(0.5, Trayectoria::Circular(0))?.cambios(),
+        &[[10, 0]; 4]
+    );
+    assert!(pose(0., Trayectoria::Circular(180))? == a);
+    assert!(pose(1., Trayectoria::Circular(180))? == b);
+    assert!(pose(0., Trayectoria::Circular(271)).is_err());
+    for i in 1..20 {
+        let p = pose(f64::from(i) / 20., Trayectoria::Circular(180))?;
+        let [x, y] = p.cambios()[0];
+        let radio = f64::from(x - 10).hypot(f64::from(y));
+        assert!((radio - 10.).abs() <= 2.0f64.sqrt() / 2.);
+        assert!(p.cambios().iter().all(|&n| n == [x, y]));
+    }
+    let p = Interpolacion::Acelerar.pose_con_trayectoria(
+        &a,
+        &b,
+        0.5,
+        Trayectoria::Circular(180),
+        None,
+        None,
+    )?;
+    assert!(p == pose(0.25, Trayectoria::Circular(180))?);
+    Ok(())
+}

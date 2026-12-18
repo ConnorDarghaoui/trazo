@@ -122,7 +122,7 @@ jobs:
           $python = (Get-Command python.exe).Source
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           function Probar-Ventana([string]$binario) {
-            $app = Start-Process -FilePath $binario -NoNewWindow -PassThru
+            $app = Start-Process -FilePath $binario -PassThru
             try {
               $plazo = [DateTime]::UtcNow.AddSeconds(30)
               do {

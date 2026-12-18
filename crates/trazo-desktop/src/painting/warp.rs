@@ -20,6 +20,7 @@ pub(super) struct Controles {
     bicubica: bool,
     radio: u16,
     varios: bool,
+    desplazamiento: [i16; 2],
     pub(super) seleccion: Vec<usize>,
     pub(super) arrastre: Option<Arrastre>,
 }
@@ -31,6 +32,7 @@ impl Default for Controles {
             bicubica: false,
             radio: 100,
             varios: false,
+            desplazamiento: [0; 2],
             seleccion: Vec::new(),
             arrastre: None,
         }
@@ -73,6 +75,15 @@ impl Pintura {
         self.restaurar()
     }
 
+    pub(super) fn desplazar_pose(
+        &mut self,
+        pose: &Deformacion,
+        delta: [i16; 2],
+    ) -> Result<(), Error> {
+        let indices: Vec<_> = (0..pose.cambios().len()).collect();
+        self.aplicar_pose(AccionCapa::Deformar(Some(pose.mover(&indices, delta)?)))
+    }
+
     pub(super) fn panel_malla(&mut self, ui: &mut Ui) {
         let Ok(capas) = self.capas() else { return };
         let activa = capas.activa();
@@ -112,8 +123,40 @@ impl Pintura {
                     }
                 });
                 ui.small("Rasteriza o quita la pose para pintar.");
+                ui.horizontal_wrapped(|ui| {
+                    for (eje, valor) in ["X", "Y"].into_iter().zip(&mut self.malla.desplazamiento) {
+                        ui.label(eje);
+                        ui.add(
+                            egui::DragValue::new(valor)
+                                .range(-16384..=16384)
+                                .suffix(" px"),
+                        );
+                    }
+                    if ui.button("Desplazar capa").clicked() {
+                        self.aviso = self.desplazar_pose(&p, self.malla.desplazamiento).err();
+                        if self.aviso.is_none() {
+                            self.malla.desplazamiento = [0; 2];
+                        }
+                    }
+                });
                 ui.collapsing("Interpolación", |ui| self.panel_interpolacion(ui));
             } else {
+                if ui
+                    .button("Crear pose de movimiento")
+                    .on_hover_text("Prepara la capa para moverla e interpolar sin editar nodos")
+                    .clicked()
+                {
+                    self.aviso = Deformacion::crear(
+                        self.dimensiones,
+                        TipoDeformacion::Malla {
+                            columnas: 1,
+                            filas: 1,
+                            bicubica: false,
+                        },
+                    )
+                    .and_then(|p| self.aplicar_pose(AccionCapa::Deformar(Some(p))))
+                    .err();
+                }
                 ui.collapsing("Deformación", |ui| {
                     let m = &mut self.malla;
                     ui.add(egui::Slider::new(&mut m.columnas, 1..=12).text("Columnas"));
@@ -199,9 +242,14 @@ impl Pintura {
         }
         let delta = ((pos - a.inicio) / escala(area)).round();
         let nueva = pose.mover(&self.malla.seleccion, [delta.x as i16, delta.y as i16])?;
-        if nueva.nodos().any(|[x, y]| {
-            !(0.0..=f32::from(ANCHO)).contains(&x) || !(0.0..=f32::from(ALTO)).contains(&y)
-        }) {
+        if nueva
+            .nodos()
+            .enumerate()
+            .filter(|(i, _)| self.malla.seleccion.contains(i))
+            .any(|(_, [x, y])| {
+                !(0.0..=f32::from(ANCHO)).contains(&x) || !(0.0..=f32::from(ALTO)).contains(&y)
+            })
+        {
             return Err(Error::FueraDelLienzo);
         }
         if fase == TouchPhase::End {
@@ -339,6 +387,31 @@ mod pruebas {
         assert_ne!(p.pose(), Some(&base));
         p.historial(false);
         assert_eq!(p.pose(), Some(&base));
+        Ok(())
+    }
+
+    #[test]
+    fn arrastrar_nodo_tras_desplazar_pose_fuera_del_borde() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        let area = Rect::from_min_max(pos2(0., 0.), pos2(512., 320.));
+        let base = Deformacion::crear(
+            p.dimensiones,
+            TipoDeformacion::Malla {
+                columnas: 1,
+                filas: 1,
+                bicubica: false,
+            },
+        )?;
+        p.aplicar_pose(AccionCapa::Deformar(Some(base.clone())))?;
+        // Desplaza toda la malla 20 px a la derecha: los nodos derechos salen del lienzo (x = 532).
+        p.desplazar_pose(&base, [20, 0])?;
+        let paso =
+            |p: &mut Pintura, fase, x, y| p.procesar(area, Origen::Raton, fase, pos2(x, y), None);
+        // Arrastrar el nodo superior izquierdo (ahora en x = 20, y = 0) dentro del lienzo debe funcionar.
+        paso(&mut p, TouchPhase::Start, 20., 0.)?;
+        paso(&mut p, TouchPhase::Move, 30., 10.)?;
+        paso(&mut p, TouchPhase::End, 30., 10.)?;
+        assert_eq!(p.pose().map(|pose| pose.cambios()[0]), Some([30, 10]));
         Ok(())
     }
 }

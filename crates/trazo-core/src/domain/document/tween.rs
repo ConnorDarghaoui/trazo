@@ -30,6 +30,8 @@ pub enum Trayectoria {
     /// @brief Desplazamiento recto entre extremos.
     #[default]
     Lineal,
+    /// @brief Arco circular del centro geométrico, con ángulo firmado en grados.
+    Circular(i16),
     /// @brief Rotación rígida global por Procrustes 2D más deformación residual.
     Giro,
     /// @brief Spline Catmull-Rom centrípeto (alfa = 0.5) usando poses vecinas.
@@ -66,6 +68,22 @@ fn mezclar(a: f64, b: f64, s: f64) -> f64 {
     a + (b - a) * s
 }
 
+/// @brief Corrección sobre el centroide lineal para recorrer un arco de cuerda fija.
+fn correccion_circular(a: [f64; 2], b: [f64; 2], s: f64, grados: i16) -> [f64; 2] {
+    if grados == 0 {
+        return [0.; 2];
+    }
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let theta = f64::from(grados).to_radians();
+    let cot = (theta * 0.5).tan().recip();
+    let [rx, ry] = [0.5 * (-dx + dy * cot), 0.5 * (-dy - dx * cot)];
+    let (seno, coseno) = (s * theta).sin_cos();
+    [
+        (coseno - 1.) * rx - seno * ry - dx * s,
+        seno * rx + (coseno - 1.) * ry - dy * s,
+    ]
+}
+
 /// @brief Interpola un punto 2D mediante spline Catmull-Rom centrípeto (Barry-Goldman, alfa = 0.5).
 /// @param p0 Punto anterior (o reflejado).
 /// @param p1 Extremo inicial del tramo.
@@ -80,7 +98,11 @@ fn catmull_rom_centripeto(
     p3: [f64; 2],
     s: f64,
 ) -> [f64; 2] {
-    let dist_raiz = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]).sqrt();
+    let dist_raiz = |a: [f64; 2], b: [f64; 2]| {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        dx.mul_add(dx, dy * dy).sqrt().sqrt()
+    };
     let d12 = dist_raiz(p1, p2);
     if d12 <= 1e-6 {
         return p1;
@@ -146,7 +168,7 @@ impl Interpolacion {
     /// @param a Pose inicial del tramo.
     /// @param b Pose final del tramo.
     /// @param t Progreso normalizado en `[0, 1]`.
-    /// @param trayectoria Camino espacial (`Lineal`, `Giro` Procrustes 2D o `CatmullRom` centrípeto).
+    /// @param trayectoria Camino espacial (recta, arco circular, giro o spline centrípeto).
     /// @param anterior Pose compatible anterior a `a` para continuidad `C1` en `CatmullRom`.
     /// @param posterior Pose compatible posterior a `b` para continuidad `C1` en `CatmullRom`.
     /// @return Pose interpolada validada o `Error`.
@@ -163,17 +185,29 @@ impl Interpolacion {
         if a.tipo() != b.tipo() || a.dimensiones() != b.dimensiones() {
             return Err(Error::PosesIncompatibles);
         }
+        if matches!(trayectoria, Trayectoria::Circular(grados) if !(-270..=270).contains(&grados)) {
+            return Err(Error::DatosInvalidos);
+        }
         if s == 0. || s == 1. {
             return Ok(if s == 0. { a } else { b }.clone());
         }
         let n = a.cambios().len();
         let mut valores = Vec::with_capacity(n);
         match trayectoria {
-            Trayectoria::Lineal => {
+            Trayectoria::Lineal | Trayectoria::Circular(_) => {
+                let correccion = if let Trayectoria::Circular(grados) = trayectoria {
+                    correccion_circular(centroide(a), centroide(b), s, grados)
+                } else {
+                    [0.; 2]
+                };
                 for (p, q) in a.cambios().iter().zip(b.cambios()) {
-                    valores.push(std::array::from_fn(|i| {
-                        mezclar(f64::from(p[i]), f64::from(q[i]), s).round() as i16
-                    }));
+                    let [x, y] = std::array::from_fn(|i| {
+                        mezclar(f64::from(p[i]), f64::from(q[i]), s) + correccion[i]
+                    });
+                    valores.push([
+                        i16::try_from(x.round() as i64).map_err(|_| Error::DatosInvalidos)?,
+                        i16::try_from(y.round() as i64).map_err(|_| Error::DatosInvalidos)?,
+                    ]);
                 }
             }
             Trayectoria::Giro => {

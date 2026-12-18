@@ -233,8 +233,64 @@ fn componer_cebolla_por_franjas_sin_costuras() -> Result<(), Error> {
     let anterior = MotorCpu.componer_pistas(doc, 0, None, origen, tamano)?;
     trazo_render::aplicar_cebolla(&mut referencia, &anterior)?;
     assert_eq!(
-        MotorCpu.presentar_tiempo(doc, 1, None, origen, tamano, true)?,
+        MotorCpu.presentar_tiempo(
+            doc,
+            1,
+            None,
+            origen,
+            tamano,
+            trazo_render::Cebolla {
+                anteriores: 1,
+                futuros: 0
+            }
+        )?,
         referencia
+    );
+    Ok(())
+}
+
+#[test]
+fn distinguir_pasado_y_futuro_sin_contaminar_la_exportacion() -> Result<(), Error> {
+    use trazo_core::Documento;
+    use trazo_render::Cebolla;
+    let mut doc = Documento::crear(Dimensiones::crear(3, 1)?);
+    let pasado = doc.primero();
+    let actual = doc.duplicar_fotograma(pasado)?;
+    let futuro = doc.duplicar_fotograma(actual)?;
+    doc.editar_capa(pasado)?.escribir_pixel(0, 0, [255; 4])?;
+    doc.editar_capa(actual)?.escribir_pixel(1, 0, [255; 4])?;
+    doc.editar_capa(futuro)?.escribir_pixel(2, 0, [255; 4])?;
+    assert_eq!(
+        MotorCpu.presentar_tiempo(
+            &doc,
+            1,
+            None,
+            [0, 0],
+            [3, 1],
+            Cebolla {
+                anteriores: 4,
+                futuros: 4
+            }
+        )?,
+        [[78, 136, 240, 85], [255; 4], [255, 160, 80, 85]]
+    );
+    assert_eq!(
+        MotorCpu.componer_pistas(&doc, 1, None, [0, 0], [3, 1])?,
+        [[0; 4], [255; 4], [0; 4]]
+    );
+    assert_eq!(
+        MotorCpu.presentar_tiempo(
+            &doc,
+            0,
+            None,
+            [0, 0],
+            [3, 1],
+            Cebolla {
+                anteriores: 0,
+                futuros: 2
+            }
+        )?[2],
+        [255, 160, 80, 42]
     );
     Ok(())
 }

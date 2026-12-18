@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use trazo_core::{
     Animacion, Documento, Error, FPS_INICIALES, IdFotograma, MAX_FOTOGRAMAS, MAX_PISTAS,
 };
-use trazo_render::MotorCpu;
+use trazo_render::{Cebolla, MotorCpu};
 
 use super::Pintura;
 use crate::icons::iconos::regular;
@@ -23,6 +23,7 @@ struct Marcha {
 pub(super) struct Tiempo {
     pub(super) fps: u32,
     pub(super) cebolla: bool,
+    pub(super) alcance_cebolla: Cebolla,
     pub(super) posicion: usize,
     pub(super) vacio: bool,
     miniaturas: VecDeque<(IdFotograma, egui::TextureHandle)>,
@@ -41,6 +42,10 @@ impl Default for Tiempo {
         Self {
             fps: FPS_INICIALES,
             cebolla: false,
+            alcance_cebolla: Cebolla {
+                anteriores: 1,
+                futuros: 1,
+            },
             posicion: 0,
             vacio: false,
             miniaturas: VecDeque::new(),
@@ -278,7 +283,7 @@ impl Pintura {
             nuevo = ui
                 .add_enabled(
                     doc.pistas() < MAX_PISTAS && doc.contar_fotogramas() < MAX_FOTOGRAMAS,
-                    egui::Button::new("+ Pista"),
+                    egui::Button::new("+ Canal"),
                 )
                 .clicked();
             ui.checkbox(&mut visible, "Visible");
@@ -404,7 +409,7 @@ impl Pintura {
         texto(
             ui,
             pos2(regla.left() + 37., regla.center().y),
-            "Pistas".into(),
+            "Canales".into(),
             Color32::LIGHT_GRAY,
         );
         for t in inicio..fin {
@@ -432,7 +437,9 @@ impl Pintura {
             );
         }
         let mut destino = None;
-        let mut mover = None;
+        let mut arrastre = None;
+        let mut objetivo = None;
+        let puntero = ui.input(|i| i.pointer.interact_pos());
         let mut seleccionar = None;
         let mut disponible = !self.en_trazo();
         let mut restantes = 64usize;
@@ -445,11 +452,33 @@ impl Pintura {
                     if !ui.is_rect_visible(fila) {
                         continue;
                     }
+                    if let Some(pos) = puntero.filter(|&p| {
+                        fila.contains(p)
+                            && ui.clip_rect().contains(p)
+                            && p.x >= x
+                            && p.x < columna(fin)
+                    }) {
+                        let c = tiempo(pos.x);
+                        let tramo = rango(c);
+                        let despues = pos.x > columna(c) + paso * 0.3;
+                        let instante = if despues { tramo.end - 1 } else { tramo.start };
+                        let ocupado = doc.en_tiempo(canal, instante).is_some();
+                        objetivo = Some((
+                            canal,
+                            instante,
+                            despues,
+                            ocupado,
+                            tramo.len() > 1,
+                            fila,
+                            ui.clip_rect(),
+                            columna(c),
+                        ));
+                    }
                     let cabecera = Rect::from_min_size(fila.min, vec2(MARGEN - 5., 44.));
                     let nombre = if doc.visible(canal) {
-                        format!("Pista {}", canal + 1)
+                        format!("Canal {}", canal + 1)
                     } else {
-                        format!("P{} oculta", canal + 1)
+                        format!("Canal {} oculto", canal + 1)
                     };
                     if ui
                         .put(cabecera, egui::Button::new(nombre).selected(pista == canal))
@@ -553,22 +582,51 @@ impl Pintura {
                             }
                             if tramo.len() == 1 && (r.dragged() || r.drag_stopped()) {
                                 self.tiempo.marcha = None;
-                                if let Some(pos) = r
-                                    .interact_pointer_pos()
-                                    .filter(|p| fila.contains(*p) && p.x >= x && p.x < columna(fin))
-                                {
-                                    let rango_objetivo = rango(tiempo(pos.x));
-                                    let objetivo = rango_objetivo.start;
-                                    let valido = rango_objetivo.len() == 1
-                                        && doc.en_tiempo(canal, objetivo).is_some();
-                                    ui.painter().vline(
-                                        columna(tiempo(pos.x)),
-                                        fila.y_range(),
-                                        (3., if valido { ACENTO } else { Color32::RED }),
-                                    );
-                                    if valido && r.drag_stopped() {
-                                        mover = Some((id, objetivo));
-                                    }
+                                arrastre = Some((id, canal, r.drag_stopped(), false));
+                            }
+                            let cabecera_grupo = if marca.unir {
+                                // Si el inicio quedó fuera de la vista, permite tomar el grupo
+                                // desde el primer dibujo visible.
+                                if t == inicio || tramo.len() > 1 {
+                                    doc.grupo(id).ok().and_then(|r| {
+                                        doc.en_tiempo(canal, r.start).map(|id| (id, r.start))
+                                    })
+                                } else {
+                                    None
+                                }
+                            } else {
+                                let siguiente = if tramo.len() == 1 && marca.espacio == 0 {
+                                    dibujos.peek().copied().flatten()
+                                } else {
+                                    doc.en_tiempo(canal, instante + 1 + usize::from(marca.espacio))
+                                };
+                                siguiente
+                                    .filter(|sig| doc.marcas()[sig.indice()].unir)
+                                    .map(|_| (id, instante))
+                            };
+                            if let Some((primero, inicio_grupo)) = cabecera_grupo {
+                                let encabezado =
+                                    Rect::from_min_size(celda.min, vec2(celda.width(), 14.));
+                                let r = ui.interact(
+                                    encabezado,
+                                    ui.scope_id()
+                                        .with(("group_header", canal, primero.indice())),
+                                    Sense::click_and_drag(),
+                                );
+                                ui.painter().rect_filled(
+                                    encabezado,
+                                    3.,
+                                    Color32::from_rgb(42, 72, 100),
+                                );
+                                texto(ui, encabezado.center(), "Grupo".into(), Color32::WHITE);
+                                let r = r.on_hover_text("Arrastra para mover el grupo completo");
+                                if r.dragged() || r.drag_stopped() {
+                                    self.tiempo.marcha = None;
+                                    arrastre = Some((primero, canal, r.drag_stopped(), true));
+                                }
+                                if r.clicked() {
+                                    seleccionar =
+                                        Some((primero, inicio_grupo, egui::Modifiers::NONE));
                                 }
                             }
                         }
@@ -591,11 +649,41 @@ impl Pintura {
                     }
                 }
             });
-        if let Some((id, t)) = mover {
-            self.editor.mover_fotograma(id, t)?;
-            self.actual = id;
-            self.tiempo.limpiar();
-            return self.restaurar();
+        if let Some((id, origen, soltar, grupo)) = arrastre
+            && let Some((canal, t, despues, ocupado, plegado, fila, recorte, x)) = objetivo
+        {
+            let valido = grupo || !plegado && (canal != origen || ocupado);
+            let borde = x + if (grupo || canal != origen) && ocupado && despues {
+                paso - 2.
+            } else {
+                0.
+            };
+            ui.painter().with_clip_rect(recorte).vline(
+                borde,
+                fila.y_range(),
+                (3., if valido { ACENTO } else { Color32::RED }),
+            );
+            if valido && soltar {
+                if grupo {
+                    if !self.editor.mover_grupo(id, canal, t, despues)? {
+                        return Ok(());
+                    }
+                } else if canal == origen {
+                    self.editor.mover_fotograma(id, t)?;
+                } else {
+                    let unico = [id];
+                    let seleccion = if self.tiempo.seleccion.contains(&id) {
+                        self.tiempo.seleccion.as_slice()
+                    } else {
+                        &unico
+                    };
+                    self.editor
+                        .mover_entre_canales(id, seleccion, canal, t, despues)?;
+                }
+                self.actual = id;
+                self.tiempo.limpiar();
+                return self.restaurar();
+            }
         }
         if let Some((id, t, mods)) = seleccionar {
             return self.seleccionar_fotograma(id, t, mods);
@@ -619,6 +707,14 @@ impl Pintura {
         self.restaurar()
     }
 
+    fn crear_en_hueco(&mut self) -> Result<(), Error> {
+        self.actual = self
+            .editor
+            .ocupar_hueco(self.pista(), self.tiempo.posicion)?;
+        self.tiempo.limpiar();
+        self.restaurar()
+    }
+
     /// @brief Muestra el transporte y las columnas visibles.
     pub(crate) fn linea(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.reproduciendo(), |ui| {
@@ -634,21 +730,39 @@ impl Pintura {
         let visible = doc.visible(self.pista());
         let eliminar =
             !self.reproduciendo() && (!self.tiempo.vacio || !self.tiempo.seleccion.is_empty());
-        let puede_anexar =
-            doc.contar_fotogramas() < MAX_FOTOGRAMAS && doc.duracion(self.pista()) < MAX_FOTOGRAMAS;
+        let duracion_pista = doc.duracion(self.pista());
+        let hay_cupo = doc.contar_fotogramas() < MAX_FOTOGRAMAS;
+        let puede_anexar = hay_cupo && duracion_pista < MAX_FOTOGRAMAS;
+        let en_hueco = self.tiempo.vacio && self.tiempo.posicion < duracion_pista;
+        let ocupar = en_hueco && hay_cupo;
         if !ui.is_enabled() {
             self.tiempo.marcha = None;
         }
         let mut indice = self.tiempo.posicion;
         let mut anexo = None;
+        let mut insertar = None;
         let atajo = |tecla| {
             ui.is_enabled()
+                && ui.ctx().current_pass_index() == 0
                 && !ui.ctx().text_edit_focused()
                 && !egui::Popup::is_any_open(ui.ctx())
                 && ui.input(|i| i.key_pressed(tecla))
         };
-        let izquierda = atajo(egui::Key::ArrowLeft) || atajo(egui::Key::Comma);
-        let derecha = atajo(egui::Key::ArrowRight) || atajo(egui::Key::Period);
+        let modificadores = ui.input(|i| i.modifiers);
+        let coma = atajo(egui::Key::Comma);
+        let punto = atajo(egui::Key::Period);
+        if modificadores.command
+            && !modificadores.shift
+            && !modificadores.alt
+            && !self.reproduciendo()
+            && puede_anexar
+            && !self.tiempo.vacio
+            && (coma || punto)
+        {
+            insertar = Some(!coma);
+        }
+        let izquierda = atajo(egui::Key::ArrowLeft) || (modificadores.is_none() && coma);
+        let derecha = atajo(egui::Key::ArrowRight) || (modificadores.is_none() && punto);
         if atajo(egui::Key::Home) || atajo(egui::Key::End) {
             self.tiempo.marcha = None;
             indice = if atajo(egui::Key::Home) { 0 } else { total - 1 };
@@ -694,15 +808,34 @@ impl Pintura {
                 self.tiempo.marcha = None;
             }
             for (icono, texto, duplicar) in [
-                (regular::PLUS, "Nuevo fotograma al final", false),
+                (
+                    regular::PLUS,
+                    if en_hueco {
+                        "Crear un fotograma en este hueco"
+                    } else {
+                        "Nuevo fotograma al final"
+                    },
+                    false,
+                ),
                 (regular::COPY, "Duplicar al final", true),
             ] {
                 if ui
                     .add_enabled(
-                        !self.reproduciendo() && puede_anexar && (!duplicar || !self.tiempo.vacio),
+                        !self.reproduciendo()
+                            && if duplicar {
+                                puede_anexar && !self.tiempo.vacio
+                            } else {
+                                ocupar || puede_anexar
+                            },
                         egui::Button::new(format!(
                             "{icono} {}",
-                            if duplicar { "Duplicar" } else { "Nuevo" }
+                            if duplicar {
+                                "Duplicar"
+                            } else if en_hueco {
+                                "Nuevo aquí"
+                            } else {
+                                "Nuevo"
+                            }
                         )),
                     )
                     .on_hover_text(texto)
@@ -711,6 +844,25 @@ impl Pintura {
                     anexo = Some(duplicar);
                 }
             }
+            ui.add_enabled_ui(
+                !self.reproduciendo() && puede_anexar && !self.tiempo.vacio,
+                |ui| {
+                    ui.menu_button("Insertar", |ui| {
+                        for (nombre, despues) in
+                            [("Insertar antes", false), ("Insertar después", true)]
+                        {
+                            if ui
+                                .button(nombre)
+                                .on_hover_text(if despues { "Ctrl+." } else { "Ctrl+," })
+                                .clicked()
+                            {
+                                insertar = Some(despues);
+                                ui.close();
+                            }
+                        }
+                    });
+                },
+            );
             ui.add_enabled(
                 !self.reproduciendo(),
                 egui::DragValue::new(&mut self.tiempo.fps)
@@ -718,9 +870,22 @@ impl Pintura {
                     .suffix(" fps"),
             );
             ui.checkbox(&mut self.tiempo.bucle, "Bucle");
-            if ui.checkbox(&mut self.tiempo.cebolla, "Cebolla").changed() {
+            let cambio = ui
+                .checkbox(&mut self.tiempo.cebolla, "Papel cebolla")
+                .changed();
+            let antes = self.tiempo.alcance_cebolla;
+            if self.tiempo.cebolla {
+                ui.label("Anteriores");
+                ui.add(
+                    egui::DragValue::new(&mut self.tiempo.alcance_cebolla.anteriores).range(0..=4),
+                );
+                ui.label("Futuros");
+                ui.add(egui::DragValue::new(&mut self.tiempo.alcance_cebolla.futuros).range(0..=4));
+            }
+            if cambio || antes != self.tiempo.alcance_cebolla {
                 self.invalidar();
             }
+
             if ui
                 .add_enabled(eliminar, egui::Button::new("Eliminar"))
                 .clicked()
@@ -740,7 +905,7 @@ impl Pintura {
             if self.tiempo.vacio {
                 ui.label("Espacio vacío");
             } else if !visible {
-                ui.label("Pista oculta");
+                ui.label("Canal oculto");
             }
         });
         if let Some(marcha) = &mut self.tiempo.marcha {
@@ -788,7 +953,17 @@ impl Pintura {
             });
             return;
         }
-        let resultado = if let Some(duplicar) = anexo {
+        let resultado = if let Some(despues) = insertar {
+            self.editor
+                .insertar_fotograma(self.actual, despues)
+                .and_then(|id| {
+                    self.actual = id;
+                    self.tiempo.limpiar();
+                    self.restaurar()
+                })
+        } else if anexo == Some(false) && ocupar {
+            self.crear_en_hueco()
+        } else if let Some(duplicar) = anexo {
             self.anexar(duplicar)
         } else {
             self.celdas(ui, &mut indice, total)
@@ -804,6 +979,62 @@ impl Pintura {
 mod pruebas {
     use super::{Duration, Pintura, avanzar, demora_fotograma};
     use trazo_core::Error;
+
+    #[test]
+    fn deshacer_ocupacion_devuelve_el_cabezal_al_hueco() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        let origen = p.actual;
+        p.editor.cambiar_marca(
+            origen,
+            trazo_core::Marca {
+                espacio: 3,
+                ..Default::default()
+            },
+        )?;
+        p.navegar(2)?;
+        assert!(!p.editable());
+        p.crear_en_hueco()?;
+        let nuevo = p.actual;
+        assert!(p.editable());
+        assert_eq!(p.tiempo.posicion, 2);
+        p.historial(false);
+        assert!(p.tiempo.vacio);
+        assert_eq!(p.tiempo.posicion, 2);
+        p.historial(true);
+        assert_eq!(p.actual, nuevo);
+        assert!(p.editable());
+        assert_eq!(p.tiempo.posicion, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn insertar_por_atajo_junto_al_cabezal() -> Result<(), Error> {
+        let ctx = egui::Context::default();
+        let mut p = Pintura::crear(&ctx)?;
+        let original = p.actual;
+        let tecla = egui::Event::Key {
+            key: egui::Key::Comma,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let datos = egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                tecla,
+            ],
+            ..Default::default()
+        };
+        let mut salida = ctx.run_ui(datos, |ui| p.linea(ui));
+        salida.textures_delta.clear();
+        assert_eq!(p.editor.documento().contar_fotogramas(), 2);
+        assert_ne!(p.actual, original);
+        assert_eq!(p.tiempo.posicion, 0);
+        p.historial(false);
+        assert_eq!(p.actual, original);
+        Ok(())
+    }
 
     #[test]
     fn seleccionar_por_rango_y_eliminar_como_una_operacion() -> Result<(), Error> {
@@ -858,6 +1089,134 @@ mod pruebas {
             super::columnas_plegadas(d, 5, &[]),
             [0..1, 1..2, 2..3, 3..4, 4..5]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn arrastrar_seleccion_hasta_hueco_de_otro_canal() -> Result<(), Error> {
+        let contexto = egui::Context::default();
+        let mut p = Pintura::crear(&contexto)?;
+        let a = p.actual;
+        let b = p.editor.crear_fotograma(a)?;
+        p.seleccionar_fotograma(b, 1, egui::Modifiers::SHIFT)?;
+        let otra = p.editor.crear_pista(a)?;
+        p.editor.cambiar_marca(
+            otra,
+            trazo_core::Marca {
+                pista: 1,
+                espacio: 2,
+                ..Default::default()
+            },
+        )?;
+        let mut origen = egui::Pos2::ZERO;
+        for (x, y, pulsado) in [
+            (0., 0., None),
+            (120., 85., Some(true)),
+            (195., 45., None),
+            (195., 45., Some(false)),
+        ] {
+            let pos = origen + egui::vec2(x, y);
+            let mut datos = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 220.),
+                )),
+                ..Default::default()
+            };
+            datos.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = pulsado {
+                datos.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut resultado = Ok(());
+            let mut salida = contexto.run_ui(datos, |ui| {
+                origen = ui.next_widget_position();
+                let mut indice = p.tiempo.posicion;
+                resultado = p.celdas(ui, &mut indice, 3);
+            });
+            salida.textures_delta.clear();
+            resultado?;
+        }
+        assert_eq!(p.editor.documento().en_tiempo(1, 1), Some(a));
+        assert_eq!(p.editor.documento().en_tiempo(1, 2), Some(b));
+        assert_eq!(p.actual, a);
+        assert_eq!(p.tiempo.posicion, 1);
+        p.historial(false);
+        assert_eq!(p.pista(), 0);
+        assert_eq!(p.editor.documento().en_tiempo(0, 1), Some(b));
+        p.historial(true);
+        assert_eq!(p.pista(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn arrastrar_encabezado_mueve_grupo_completo() -> Result<(), Error> {
+        let contexto = egui::Context::default();
+        let mut p = Pintura::crear(&contexto)?;
+        let a = p.actual;
+        let b = p.editor.crear_fotograma(a)?;
+        p.editor.cambiar_marca(
+            b,
+            trazo_core::Marca {
+                unir: true,
+                ..Default::default()
+            },
+        )?;
+        let otra = p.editor.crear_pista(a)?;
+        p.editor.cambiar_marca(
+            otra,
+            trazo_core::Marca {
+                pista: 1,
+                espacio: 2,
+                ..Default::default()
+            },
+        )?;
+        let mut origen = egui::Pos2::ZERO;
+        for (x, y, pulsado) in [
+            (0., 0., None),
+            (120., 74., Some(true)),
+            (195., 45., None),
+            (195., 45., Some(false)),
+        ] {
+            let pos = origen + egui::vec2(x, y);
+            let mut datos = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 220.),
+                )),
+                ..Default::default()
+            };
+            datos.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = pulsado {
+                datos.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut resultado = Ok(());
+            let mut salida = contexto.run_ui(datos, |ui| {
+                origen = ui.next_widget_position();
+                let mut indice = p.tiempo.posicion;
+                resultado = p.celdas(ui, &mut indice, 3);
+            });
+            salida.textures_delta.clear();
+            resultado?;
+        }
+        assert_eq!(p.editor.documento().en_tiempo(1, 3), Some(a));
+        assert_eq!(p.editor.documento().en_tiempo(1, 4), Some(b));
+        assert_eq!(p.actual, a);
+        assert_eq!(p.tiempo.posicion, 3);
+        p.historial(false);
+        assert_eq!(p.pista(), 0);
+        assert_eq!(p.editor.documento().en_tiempo(0, 1), Some(b));
+        p.historial(true);
+        assert_eq!(p.pista(), 1);
         Ok(())
     }
 

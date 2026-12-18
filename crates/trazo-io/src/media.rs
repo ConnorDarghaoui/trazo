@@ -3,6 +3,8 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -14,6 +16,21 @@ use trazo_core::{Capa, Dimensiones, Pixel};
 
 const MAX_PIXELES: u32 = 8192 * 8192;
 const MAX_ENTRADA_BYTES: u64 = 256 * 1024 * 1024;
+
+/// @brief Evita crear una consola al exportar desde la ventana de Windows.
+fn comando_exportacion(programa: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let comando = Command::new(programa);
+    #[cfg(windows)]
+    {
+        let mut comando = comando;
+        comando.creation_flags(CREATE_NO_WINDOW);
+        comando
+    }
+    #[cfg(not(windows))]
+    comando
+}
 
 fn invalido(mensaje: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, mensaje)
@@ -220,14 +237,14 @@ pub fn exportar(
         "zip" => {
             let carpeta = tempdir_in(directorio)?;
             #[cfg(windows)]
-            let mut comando = Command::new(
+            let mut comando = comando_exportacion(
                 std::env::var_os("SystemRoot")
                     .map(std::path::PathBuf::from)
                     .ok_or_else(|| invalido("Falta SystemRoot"))?
                     .join("System32/tar.exe"),
             );
             #[cfg(not(windows))]
-            let mut comando = Command::new("bsdtar");
+            let mut comando = comando_exportacion("bsdtar");
             comando
                 .current_dir(carpeta.path())
                 .args(["--format", "zip", "-cf", "-", "--"]);
@@ -258,7 +275,7 @@ pub fn exportar(
             };
             #[cfg(not(all(windows, feature = "embedded-encoder")))]
             let programa = "ffmpeg";
-            let mut hijo = Command::new(programa)
+            let mut hijo = comando_exportacion(programa)
                 .args([
                     "-hide_banner",
                     "-y",
