@@ -1,0 +1,24 @@
+[package]
+name = "trazo-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+trazo-core = { path = "../trazo-core" }
+trazo-io = { path = "../trazo-io" }
+trazo-render = { path = "../trazo-render" }
+egui = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+egui-wgpu = { version = "0.38", default-features = false, features = ["winit"] }
+egui-phosphor = { version = "0.15", default-features = false, features = ["subset"] }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "dx12"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+futures-lite = "2"
+
+[dev-dependencies]
+tempfile = "3.27"

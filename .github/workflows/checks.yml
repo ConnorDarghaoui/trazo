@@ -1,0 +1,175 @@
+name: Calidad del TRAZO
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      LP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libarchive-tools mesa-vulkan-drivers libvulkan1
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -f "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - run: python scripts/check_architecture.py
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: runner.os == 'Linux'
+        run: |
+          cargo test --workspace --locked -- --include-ignored
+          cargo test --workspace --release --locked -- --include-ignored
+      - if: runner.os == 'Windows'
+        run: |
+          cargo test --workspace --locked
+          cargo test --workspace --release --locked
+
+  windows:
+    needs: probar
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo build --locked --release -p trazo-desktop
+      - name: Crear y probar el portable y el instalador
+        shell: pwsh
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])"
+          $salida = (New-Item -ItemType Directory -Path dist -Force).FullName
+          $portable = Join-Path $salida "trazo-$version-windows-x64.exe"
+          Copy-Item target/release/trazo-desktop.exe $portable
+          python scripts/smoke_distribution.py $portable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { throw 'Falta Inno Setup 6' }
+          & $iscc "/DVersion=$version" "/DBinario=$portable" "/O$salida" packaging/windows/trazo.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Join-Path $salida "trazo-$version-windows-x64-setup.exe"
+          $destino = Join-Path $env:RUNNER_TEMP 'TRAZO prueba'
+          $instalar = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$destino`"" -Wait -PassThru
+          if ($instalar.ExitCode) { exit $instalar.ExitCode }
+          python scripts/smoke_distribution.py (Join-Path $destino 'trazo.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $desinstalar = Start-Process -FilePath (Join-Path $destino 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($desinstalar.ExitCode -or (Test-Path (Join-Path $destino 'trazo.exe'))) { throw 'Falló la desinstalación' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
+
+  debian:
+    needs: probar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir el paquete
+        run: |
+          cargo build --locked --release -p trazo-desktop
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          sh packaging/linux/debian.sh "$version" target/release/trazo-desktop dist
+          dpkg-deb --info dist/*.deb
+      - name: Instalar, probar y quitar en Debian 13
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim             sh -ec 'apt-get update -qq; apt-get install -y --no-install-recommends python3 /dist/*.deb;
+              python3 /scripts/smoke_distribution.py /usr/bin/trazo;
+              dpkg --purge trazo; test ! -e /usr/bin/trazo'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-amd64
+          path: dist/*.deb
+          if-no-files-found: error
+
+  arch:
+    needs: probar
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 35
+    steps:
+      - run: pacman -Syu --noconfirm --needed git python rustup wayland libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader
+      - uses: actions/checkout@v4
+      - name: Construir, instalar, probar y quitar en Arch
+        shell: bash
+        run: |
+          cargo build --locked --release -p trazo-desktop
+          version=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          useradd --create-home empaquetar
+          trabajo=$(mktemp -d)
+          cp packaging/arch/PKGBUILD packaging/linux/trazo.desktop crates/trazo-desktop/assets/fonts/cantarell-ofl.txt "$trabajo/"
+          cp target/release/trazo-desktop "$trabajo/trazo"
+          chown -R empaquetar:empaquetar "$trabajo"
+          (cd "$trabajo"; runuser -u empaquetar -- env TRAZO_PKGVER="${version//-/.}" makepkg --nodeps --noconfirm)
+          mkdir dist
+          cp "$trabajo"/*.pkg.tar.zst dist/
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          python scripts/smoke_distribution.py /usr/bin/trazo
+          pacman -R --noconfirm trazo
+          test ! -e /usr/bin/trazo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publicar:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [windows, debian, arch]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: trazo-publicar
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verificar artefactos y publicar
+        shell: bash
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          cd dist
+          artefactos=(
+            "trazo-$version-windows-x64.exe"
+            "trazo-$version-windows-x64-setup.exe"
+            "trazo_${version}_amd64.deb"
+            "trazo-${version//-/.}-1-x86_64.pkg.tar.zst"
+          )
+          sha256sum "${artefactos[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          if gh release view "v$version" >/dev/null 2>&1; then
+            test "$(gh release view "v$version" --json tagName --jq .tagName)" = "v$version"
+          else
+            gh release create "v$version" "${artefactos[@]}" SHA256SUMS --target "$GITHUB_SHA" \
+              --title "TRAZO $version" --prerelease \
+              --notes "Primera distribución. Windows x64 portable e instalador, Debian amd64 y Arch x86_64. Binarios sin firma de código. Comprueba SHA256SUMS."
+          fi

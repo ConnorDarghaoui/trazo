@@ -1,0 +1,21 @@
+[package]
+name = "trazo-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "brush"
+harness = false
+
+[[bench]]
+name = "editing"
+harness = false
+
+[[bench]]
+name = "tween"
+harness = false

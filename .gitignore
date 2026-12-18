@@ -1,8 +1,8 @@
 /target/
+*.pam
+*.trazo
+*.trazo.bak
 /dist/
 /.serena/
 /.codex/
 /.agents/
-*.pam
-*.trazo
-*.trazo.bak

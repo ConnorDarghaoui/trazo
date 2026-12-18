@@ -1,0 +1,43 @@
+"""Comprueba el ejecutable distribuido con un proyecto de ida y vuelta."""
+
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+
+def segmento(tipo, datos):
+    return (
+        struct.pack(">I", len(datos)) + tipo + datos
+        + struct.pack(">I", zlib.crc32(tipo + datos))
+    )
+
+
+binario = Path(sys.argv[1]).resolve(strict=True)
+pixel = bytes([20, 40, 60, 128])
+firma = b"\x89PNG\r\n\x1a\n"
+png = (
+    firma + segmento(b"IHDR", struct.pack(">2I5B", 1, 1, 8, 6, 0, 0, 0))
+    + segmento(b"IDAT", zlib.compress(b"\x00" + pixel)) + segmento(b"IEND", b"")
+)
+with tempfile.TemporaryDirectory() as carpeta:
+    entrada, proyecto, salida = (Path(carpeta) / n for n in ("origen.png", "prueba.trazo", "salida.png"))
+    entrada.write_bytes(png)
+    subprocess.run([binario, "--importar-imagen", entrada, proyecto], check=True, timeout=30)
+    args = [binario, "--exportar", proyecto, salida, "1", "1"]
+    subprocess.run(args, check=True, timeout=30)
+    archivo = salida.read_bytes()
+    assert archivo[:8] == firma
+    assert struct.unpack(">2I5B", archivo[16:29]) == (1, 1, 8, 6, 0, 0, 0)
+    posicion, datos = 8, bytearray()
+    while posicion < len(archivo):
+        longitud, tipo = struct.unpack_from(">I4s", archivo, posicion)
+        if tipo == b"IDAT":
+            datos.extend(archivo[posicion + 8:posicion + 8 + longitud])
+        posicion += longitud + 12
+    # Un solo píxel tiene vecinos nulos para cualquier filtro PNG.
+    assert zlib.decompress(datos)[1:] == pixel
+    assert subprocess.run(args, timeout=30).returncode != 0
+    assert salida.read_bytes() == archivo

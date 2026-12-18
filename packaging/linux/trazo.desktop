@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=TRAZO
+Comment=Dibujo y animación 2D
+Exec=trazo --ventana
+Terminal=false
+Categories=Graphics;2DGraphics;

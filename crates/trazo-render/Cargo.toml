@@ -1,0 +1,24 @@
+[package]
+name = "trazo-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+trazo-core = { path = "../trazo-core" }
+
+[[bench]]
+name = "composition"
+harness = false
+
+[[bench]]
+name = "playback"
+harness = false
+
+[[bench]]
+name = "warp"
+harness = false

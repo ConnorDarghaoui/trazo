@@ -1,0 +1,23 @@
+[package]
+name = "trazo-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+trazo-core = { path = "../trazo-core" }
+crc32fast = "1.5"
+tempfile = "3.27"
+base64 = "0.22.1"
+png = "0.18.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+gif = "=0.13.3"
+serde_json = "1.0.157"
+
+[[bench]]
+name = "history"
+harness = false

@@ -1,0 +1,16 @@
+pkgname=trazo
+pkgver=${TRAZO_PKGVER:?Indica TRAZO_PKGVER}
+pkgrel=1
+pkgdesc='Editor raster y de animación 2D'
+arch=('x86_64')
+url='https://github.com/ConnorDarghaoui/trazo'
+license=('LicenseRef-TRAZO' 'OFL-1.1')
+depends=('glibc' 'libgcc' 'wayland' 'libx11' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader')
+optdepends=('ffmpeg: exportación MP4' 'libarchive: secuencias PNG en ZIP' 'vulkan-driver: presentación gráfica')
+options=('!strip' '!debug')
+
+package() {
+    install -Dm755 "${startdir}/trazo" "${pkgdir}/usr/bin/trazo"
+    install -Dm644 "${startdir}/trazo.desktop" "${pkgdir}/usr/share/applications/trazo.desktop"
+    install -Dm644 "${startdir}/cantarell-ofl.txt" "${pkgdir}/usr/share/licenses/trazo/cantarell-ofl.txt"
+}
