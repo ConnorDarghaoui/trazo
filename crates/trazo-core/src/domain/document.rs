@@ -146,6 +146,152 @@ impl Documento {
         validar_marcas(self.orden.iter().map(|&i| self.marcas[i]))
     }
 
+    /// @brief Prepara la eliminación de una selección de una sola pista.
+    pub(super) fn sin_fotogramas(
+        &self,
+        seleccion: &[IdFotograma],
+        actual: IdFotograma,
+        limite: usize,
+    ) -> Result<(Self, IdFotograma, usize), Error> {
+        let tiempo = self.posicion(actual)?;
+        let pista = self.marcas[actual.0].pista;
+        let mut quitar = [false; MAX_FOTOGRAMAS];
+        for &id in seleccion {
+            self.capas(id)?;
+            if self.marcas[id.0].pista != pista {
+                return Err(Error::DatosInvalidos);
+            }
+            quitar[id.0] = true;
+        }
+        let mut bytes = self.contar_fotogramas()
+            * (size_of::<Fotograma>() + size_of::<Marca>() + size_of::<usize>());
+        for (i, f) in self.canal.fotogramas.iter().enumerate() {
+            for capa in f.base.lista() {
+                let bloques = capa.pixeles.contar_bloques();
+                bytes += size_of::<super::EntradaCapa>()
+                    + bloques * if quitar[i] { super::BYTES_BLOQUE } else { 64 };
+                bytes += capa
+                    .deformacion
+                    .as_ref()
+                    .map_or(0, |pose| size_of_val(pose.cambios()));
+            }
+            if bytes > limite {
+                return Err(Error::PresupuestoInsuficiente);
+            }
+        }
+        let vacia = !self
+            .orden
+            .iter()
+            .any(|&i| self.marcas[i].pista == pista && !quitar[i]);
+        let mut retirados = [0u16; MAX_FOTOGRAMAS];
+        for (t, id) in self
+            .recorrer_pista(pista, 0..self.duracion(pista))
+            .enumerate()
+        {
+            if let Some(id) = id
+                && quitar[id.0]
+            {
+                let fin = t + 1 + usize::from(self.marcas[id.0].espacio);
+                retirados[t..fin].fill(1);
+            }
+        }
+        if vacia {
+            retirados[0] = 0;
+        }
+        let mut acumulado = 0;
+        for retirado in &mut retirados {
+            acumulado += *retirado;
+            *retirado = acumulado;
+        }
+        let desplazar =
+            |t: u32| t.saturating_sub(u32::from(retirados[(t as usize).min(MAX_FOTOGRAMAS - 1)]));
+        let mut grupo_nuevo = true;
+        let mut primera = true;
+        let oculta = !self.visible(pista);
+        let mut nuevo = Self {
+            secuencia: self.secuencia,
+            serie_capa: self.serie_capa,
+            orden: Vec::new(),
+            marcas: Vec::new(),
+            canal: Canal {
+                fotogramas: Vec::new(),
+            },
+        };
+        let cantidad = self.contar_fotogramas();
+        nuevo
+            .orden
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        nuevo
+            .marcas
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        nuevo
+            .canal
+            .fotogramas
+            .try_reserve_exact(cantidad)
+            .map_err(|_| Error::SinMemoria)?;
+        for canal in 0..self.pistas() {
+            for &i in self
+                .orden
+                .iter()
+                .filter(|&&i| self.marcas[i].pista == canal)
+            {
+                let original = &self.canal.fotogramas[i];
+                let mut marca = self.marcas[i];
+                let mut reemplazar = false;
+                if marca.pista == pista {
+                    grupo_nuevo |= !marca.unir;
+                    reemplazar = vacia && primera;
+                    if quitar[i] && !reemplazar {
+                        continue;
+                    }
+                    marca.unir = !primera && !grupo_nuevo;
+                    marca.oculta = primera && oculta;
+                    primera = false;
+                    grupo_nuevo = false;
+                }
+                let mut foto = if reemplazar {
+                    marca.espacio = 0;
+                    nuevo.secuencia = nuevo.secuencia.checked_add(1).ok_or(Error::SinMemoria)?;
+                    Fotograma {
+                        serie: nuevo.secuencia,
+                        base: Capas::inicial(Capa::crear(original.base.dimensiones())),
+                    }
+                } else {
+                    original.clone()
+                };
+                for capa in &mut foto.base.lista {
+                    if let Some(exposicion) = capa.exposicion {
+                        capa.exposicion = Some(super::Exposicion::crear(
+                            desplazar(exposicion.inicio()),
+                            desplazar(exposicion.fin()),
+                        )?);
+                    }
+                }
+                nuevo.orden.push(nuevo.marcas.len());
+                nuevo.marcas.push(marca);
+                nuevo.canal.fotogramas.push(foto);
+            }
+        }
+        nuevo.validar_tiempos()?;
+        let fin = tiempo.min(nuevo.duracion(pista) - 1);
+        let destino = nuevo
+            .recorrer_pista(pista, 0..fin + 1)
+            .flatten()
+            .last()
+            .ok_or(Error::DatosInvalidos)?;
+        Ok((nuevo, destino, bytes))
+    }
+
+    pub(super) fn intercambiar(&mut self, otra: &mut Self) {
+        let secuencia = self.secuencia.max(otra.secuencia);
+        let serie_capa = self.serie_capa.max(otra.serie_capa);
+        std::mem::swap(self, otra);
+        self.secuencia = secuencia;
+        self.serie_capa = serie_capa;
+    }
+
     /// @brief Desplaza un dibujo entre dos tiempos sin mover espacios, grupos ni otras pistas.
     pub(super) fn mover(&mut self, id: IdFotograma, destino: usize) -> Result<(), Error> {
         let origen = self.posicion(id)?;
@@ -417,7 +563,7 @@ impl Documento {
     /// @return Identificador del fotograma inicial.
     #[must_use]
     pub fn primero(&self) -> IdFotograma {
-        IdFotograma(0, 0)
+        IdFotograma(0, self.canal.fotogramas[0].serie)
     }
 
     /// @brief Cuenta los fotogramas actuales del canal.

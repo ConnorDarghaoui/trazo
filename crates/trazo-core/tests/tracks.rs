@@ -144,3 +144,79 @@ fn comparar_ventanas_con_busqueda_individual() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn eliminar_lote_restaura_pixeles_grupos_y_pistas() -> Result<(), Error> {
+    let doc = Documento::crear(Dimensiones::crear(2, 2)?);
+    let a = doc.primero();
+    let mut editor = Editor::crear(doc, SinCompresion, 1 << 20);
+    let b = editor.crear_fotograma(a)?;
+    let otra = editor.crear_pista(b)?;
+    let c = editor.crear_fotograma(b)?;
+    editor.trazar(b, [(0, 0, [12, 34, 56, 255])])?;
+    editor.cambiar_capa(
+        b,
+        trazo_core::AccionCapa::CambiarExposicion(Some(trazo_core::Exposicion::crear(1, 2)?)),
+    )?;
+    editor.cambiar_marca(
+        a,
+        Marca {
+            oculta: true,
+            ..Marca::default()
+        },
+    )?;
+    editor.cambiar_marca(
+        b,
+        Marca {
+            unir: true,
+            ..Marca::default()
+        },
+    )?;
+    let anterior = editor.documento().capturar(24)?;
+    let actual = editor.eliminar_fotogramas(&[a, c], c)?;
+    assert_eq!(editor.documento().contar_fotogramas(), 2);
+    assert_eq!(editor.documento().posicion(actual)?, 0);
+    assert!(!editor.documento().visible(0));
+    assert!(editor.documento().visible(1));
+    assert!(editor.documento().capas(a).is_err());
+    assert!(editor.documento().capas(c).is_err());
+    assert_eq!(
+        editor.documento().capas(actual)?.activa().exposicion,
+        Some(trazo_core::Exposicion::crear(0, 0)?)
+    );
+    assert_eq!(
+        editor.documento().obtener_capa(actual)?.leer_pixel(0, 0)?,
+        [12, 34, 56, 255]
+    );
+    assert!(editor.deshacer()?);
+    assert!(editor.documento().coincide(&anterior, 24));
+    assert!(editor.documento().capas(otra).is_ok());
+    assert!(editor.rehacer()?);
+    let vacio = editor.eliminar_fotogramas(&[actual], actual)?;
+    assert_ne!(actual, vacio);
+    assert_eq!(editor.documento().contar_fotogramas(), 2);
+    assert_eq!(
+        editor.documento().obtener_capa(vacio)?.leer_pixel(0, 0)?,
+        [0; 4]
+    );
+    assert!(editor.deshacer()?);
+    assert!(editor.deshacer()?);
+    assert!(editor.documento().coincide(&anterior, 24));
+    Ok(())
+}
+
+#[test]
+fn rechazar_borrado_sin_presupuesto_sin_perder_el_dibujo() -> Result<(), Error> {
+    let mut doc = Documento::crear(Dimensiones::crear(2, 2)?);
+    let id = doc.primero();
+    doc.editar_capa(id)?.escribir_pixel(0, 0, [1, 2, 3, 255])?;
+    let mut editor = Editor::crear(doc, SinCompresion, 512);
+    let antes = editor.documento().capturar(24)?;
+    assert_eq!(
+        editor.eliminar_fotogramas(&[id], id),
+        Err(Error::PresupuestoInsuficiente)
+    );
+    assert!(editor.documento().coincide(&antes, 24));
+    assert!(!editor.deshacer()?);
+    Ok(())
+}

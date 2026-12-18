@@ -46,6 +46,7 @@ struct Diferencia {
 /// @brief Operación reversible registrada en la cola de historial.
 enum Paso {
     Interpolar(Box<Lote>),
+    Eliminar(Box<Documento>, IdFotograma, IdFotograma, usize),
     Trazo(IdFotograma, IdCapa, Vec<Diferencia>),
     Capas(IdFotograma, Box<Edicion>),
     Anexo(IdFotograma, IdFotograma, Option<IdCapa>, bool),
@@ -70,6 +71,7 @@ impl Paso {
         size_of::<Self>()
             + match self {
                 Self::Interpolar(lote) => lote.memoria_bytes(),
+                Self::Eliminar(_, _, _, bytes) => *bytes,
                 Self::Mover(..) | Self::Anexo(..) | Self::Tiempo(..) => 0,
                 Self::Capas(_, edicion) => edicion.memoria_bytes(),
                 Self::Trazo(_, _, lista) => {
@@ -128,9 +130,9 @@ impl<C: Compresor> Editor<C> {
             self.limite_bytes.saturating_sub(size_of::<Paso>()),
         )?;
         let inicio = lote.inicio;
-        let paso = Paso::Interpolar(Box::new(lote));
+        let mut paso = Paso::Interpolar(Box::new(lote));
         self.reservar(paso.memoria_bytes())?;
-        Self::aplicar(&mut self.documento, &self.compresor, &paso, true)?;
+        Self::aplicar(&mut self.documento, &self.compresor, &mut paso, true)?;
         self.registrar(paso);
         Ok(inicio)
     }
@@ -210,9 +212,9 @@ impl<C: Compresor> Editor<C> {
             return Ok(false);
         };
         let serie = edicion.nueva_serie();
-        let paso = Paso::Capas(id, Box::new(edicion));
+        let mut paso = Paso::Capas(id, Box::new(edicion));
         self.reservar(paso.memoria_bytes())?;
-        Self::aplicar(&mut self.documento, &self.compresor, &paso, true)?;
+        Self::aplicar(&mut self.documento, &self.compresor, &mut paso, true)?;
         if let Some(nueva) = serie {
             self.documento.serie_capa = nueva;
         }
@@ -237,6 +239,25 @@ impl<C: Compresor> Editor<C> {
     /// @brief Añade una pista con un dibujo vacío y retorno al origen.
     pub fn crear_pista(&mut self, id: IdFotograma) -> Result<IdFotograma, Error> {
         self.anexar(id, None, true)
+    }
+
+    /// @brief Elimina dibujos de una pista y conserva un dibujo vacío si se elimina toda.
+    /// @return Identidad del dibujo que queda bajo el cabezal o del anterior más cercano.
+    pub fn eliminar_fotogramas(
+        &mut self,
+        seleccion: &[IdFotograma],
+        actual: IdFotograma,
+    ) -> Result<IdFotograma, Error> {
+        if seleccion.is_empty() {
+            return Err(Error::DatosInvalidos);
+        }
+        let limite = self.limite_bytes.saturating_sub(size_of::<Paso>());
+        let (mut alterno, destino, bytes) =
+            self.documento.sin_fotogramas(seleccion, actual, limite)?;
+        self.reservar(size_of::<Paso>() + bytes)?;
+        self.documento.intercambiar(&mut alterno);
+        self.registrar(Paso::Eliminar(Box::new(alterno), actual, destino, bytes));
+        Ok(destino)
     }
 
     /// @brief Reordena un dibujo dentro de su pista en un paso reversible.
@@ -342,9 +363,9 @@ impl<C: Compresor> Editor<C> {
             return Ok(false);
         }
         lista.shrink_to_fit();
-        let paso = Paso::Trazo(id, activa.id, lista);
+        let mut paso = Paso::Trazo(id, activa.id, lista);
         self.reservar(paso.memoria_bytes())?;
-        Self::aplicar(&mut self.documento, &self.compresor, &paso, true)?;
+        Self::aplicar(&mut self.documento, &self.compresor, &mut paso, true)?;
         self.registrar(paso);
         Ok(true)
     }
@@ -358,11 +379,12 @@ impl<C: Compresor> Editor<C> {
     fn aplicar(
         documento: &mut Documento,
         compresor: &C,
-        paso: &Paso,
+        paso: &mut Paso,
         avanzar: bool,
     ) -> Result<(), Error> {
         match paso {
             Paso::Interpolar(lote) => lote.aplicar(documento, avanzar)?,
+            Paso::Eliminar(alterno, ..) => documento.intercambiar(alterno),
             Paso::Anexo(id, copia, activa, nueva_pista) => {
                 if avanzar {
                     documento.anexar(*id, *copia, *activa, *nueva_pista)?
@@ -389,7 +411,7 @@ impl<C: Compresor> Editor<C> {
                 cambios
                     .try_reserve_exact(lista.len())
                     .map_err(|_| Error::SinMemoria)?;
-                for diferencia in lista {
+                for diferencia in lista.iter() {
                     let mut bloque = Bloque::crear()?;
                     let bytes = bloque.pixeles.as_flattened_mut();
                     if diferencia.datos.len() == BYTES_BLOQUE {
@@ -430,6 +452,13 @@ impl<C: Compresor> Editor<C> {
         };
         Some(match self.pasos.get(i)? {
             Paso::Interpolar(lote) => lote.inicio,
+            Paso::Eliminar(_, antes, despues, _) => {
+                if rehacer {
+                    *despues
+                } else {
+                    *antes
+                }
+            }
             Paso::Mover(id, ..)
             | Paso::Trazo(id, ..)
             | Paso::Tiempo(id, ..)
@@ -453,7 +482,7 @@ impl<C: Compresor> Editor<C> {
         Self::aplicar(
             &mut self.documento,
             &self.compresor,
-            &self.pasos[indice],
+            &mut self.pasos[indice],
             false,
         )?;
         self.cursor = indice;
@@ -463,7 +492,7 @@ impl<C: Compresor> Editor<C> {
     /// @brief Reaplica el paso siguiente al cursor.
     /// @return `Ok(true)` si rehizo, `Ok(false)` si no hay pasos futuros, o `Error`.
     pub fn rehacer(&mut self) -> Result<bool, Error> {
-        let Some(paso) = self.pasos.get(self.cursor) else {
+        let Some(paso) = self.pasos.get_mut(self.cursor) else {
             return Ok(false);
         };
         Self::aplicar(&mut self.documento, &self.compresor, paso, true)?;
