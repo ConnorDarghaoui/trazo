@@ -18,15 +18,15 @@
 
 ## Descargar
 
-**7.0.0-alpha.1** · Versión preliminar para equipos de 64 bits. Conserva una copia de tus proyectos.
+**7.0.0-alpha.2** · Versión preliminar para equipos de 64 bits. Conserva una copia de tus proyectos.
 
 | Sistema | Descarga |
 | --- | --- |
-| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0-alpha.1-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0-alpha.1-windows-x64.exe) |
-| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo_7.0.0-alpha.1_amd64.deb) |
-| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0alpha.1-1-x86_64.pkg.tar.zst) |
+| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0-alpha.2-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0-alpha.2-windows-x64.exe) |
+| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo_7.0.0-alpha.2_amd64.deb) |
+| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/trazo-7.0.0alpha.2-1-x86_64.pkg.tar.zst) |
 
-[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/SHA256SUMS)
+[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.2/SHA256SUMS)
 
 Los ejecutables de Windows están sin firmar. La ventana requiere un controlador compatible con Vulkan o, en Windows, Direct3D 12.
 
@@ -44,7 +44,7 @@ Mueve los nodos para cambiar la pose. Puedes ajustar la malla antes de rasteriza
 
 ![Malla de tres por tres celdas sobre el paisaje con un nodo desplazado y los controles de pose a la derecha](assets/screenshots/mesh.png)
 
-Para exportar MP4 necesitas FFmpeg con `libx264`. Las secuencias PNG en ZIP usan `tar.exe` en Windows y `bsdtar` en Linux.
+El portable y el instalador de Windows incluyen FFmpeg con x264 para exportar MP4. Basta descargar uno de los dos. En Linux necesitas FFmpeg con `libx264`. Las secuencias PNG en ZIP usan `tar.exe` en Windows y `bsdtar` en Linux.
 
 ## Compilar
 
@@ -55,5 +55,7 @@ git clone https://github.com/ConnorDarghaoui/trazo.git
 cd trazo
 cargo run --release --locked -p trazo-desktop -- --ventana
 ```
+
+La compilación estándar usa FFmpeg externo. Para reproducir los ejecutables de Windows, sigue los trabajos `codificador` y `windows` del [flujo de compilación](.github/workflows/checks.yml).
 
 TRAZO usa Rust, egui, winit y wgpu. El motor compone las capas por CPU y comparte los bloques de píxeles hasta que se editan.
