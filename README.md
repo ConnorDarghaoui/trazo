@@ -1,0 +1,59 @@
+<div align="center">
+
+# TRAZO
+
+**Dibujo y animación 2D fotograma a fotograma para Windows y Linux.**
+
+[![Versión](https://img.shields.io/github/v/release/ConnorDarghaoui/trazo?include_prereleases&label=versi%C3%B3n&color=8866cc)](https://github.com/ConnorDarghaoui/trazo/releases)
+[![CI](https://github.com/ConnorDarghaoui/trazo/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/ConnorDarghaoui/trazo/actions/workflows/checks.yml)
+[![Estrellas](https://img.shields.io/github/stars/ConnorDarghaoui/trazo?style=flat&logo=github&label=estrellas&color=efad46)](https://github.com/ConnorDarghaoui/trazo/stargazers)
+[![Descargas](https://img.shields.io/github/downloads/ConnorDarghaoui/trazo/total?label=descargas&color=328c83)](https://github.com/ConnorDarghaoui/trazo/releases)
+[![Forks](https://img.shields.io/github/forks/ConnorDarghaoui/trazo?label=forks&color=517bc2)](https://github.com/ConnorDarghaoui/trazo/forks)
+
+[Descargar](#descargar) · [Primeros pasos](#primeros-pasos) · [Compilar](#compilar) · [Informar de un fallo](https://github.com/ConnorDarghaoui/trazo/issues/new)
+
+</div>
+
+![Editor de TRAZO con un paisaje al atardecer, capas, selector de color y ocho fotogramas a 12 fps](assets/screenshots/editor.png)
+
+## Descargar
+
+**7.0.0-alpha.1** · Versión preliminar para equipos de 64 bits. Conserva una copia de tus proyectos.
+
+| Sistema | Descarga |
+| --- | --- |
+| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0-alpha.1-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0-alpha.1-windows-x64.exe) |
+| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo_7.0.0-alpha.1_amd64.deb) |
+| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/trazo-7.0.0alpha.1-1-x86_64.pkg.tar.zst) |
+
+[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.1/SHA256SUMS)
+
+Los ejecutables de Windows están sin firmar. La ventana requiere un controlador compatible con Vulkan o, en Windows, Direct3D 12.
+
+## Primeros pasos
+
+1. **Dibuja** con el pincel (`B`). Ajusta el radio y el color a la derecha. Usa `E` para borrar y `Ctrl+Z` para deshacer.
+2. **Anima** con **Duplicar** en la barra inferior. Activa **Cebolla** para ver el fotograma anterior mientras dibujas el siguiente.
+3. **Guarda** el proyecto en `.trazo`. En **Imagen o secuencia**, escribe un nombre terminado en `.gif` y pulsa **Exportar** para compartir la animación.
+
+El lienzo de esta alfa mide 512 × 320 px. Admite hasta 16 capas, ocho modos de mezcla, selección rectangular, lazo y reglas de perspectiva.
+
+### Deformación por malla
+
+Mueve los nodos para cambiar la pose. Puedes ajustar la malla antes de rasterizar o interpolar entre dos poses.
+
+![Malla de tres por tres celdas sobre el paisaje con un nodo desplazado y los controles de pose a la derecha](assets/screenshots/mesh.png)
+
+Para exportar MP4 necesitas FFmpeg con `libx264`. Las secuencias PNG en ZIP usan `tar.exe` en Windows y `bsdtar` en Linux.
+
+## Compilar
+
+Instala Rust con rustup y un enlazador nativo. En Windows usa las herramientas de compilación de Visual Studio para MSVC.
+
+```sh
+git clone https://github.com/ConnorDarghaoui/trazo.git
+cd trazo
+cargo run --release --locked -p trazo-desktop -- --ventana
+```
+
+TRAZO usa Rust, egui, winit y wgpu. El motor compone las capas por CPU y comparte los bloques de píxeles hasta que se editan.
