@@ -10,7 +10,7 @@
 [![Descargas](https://img.shields.io/github/downloads/ConnorDarghaoui/trazo/total?label=descargas&color=328c83)](https://github.com/ConnorDarghaoui/trazo/releases)
 [![Forks](https://img.shields.io/github/forks/ConnorDarghaoui/trazo?label=forks&color=517bc2)](https://github.com/ConnorDarghaoui/trazo/forks)
 
-[Descargar](#descargar) · [Primeros pasos](#primeros-pasos) · [Compilar](#compilar) · [Informar de un fallo](https://github.com/ConnorDarghaoui/trazo/issues/new)
+[Descargar](#descargar) · [Primeros pasos](#primeros-pasos) · [Compilar](#compilar) · [Informar de un fallo](https://github.com/ConnorDarghaoui/trazo/issues/new/choose)
 
 </div>
 

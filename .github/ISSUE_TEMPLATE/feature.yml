@@ -1,0 +1,17 @@
+name: Proponer una mejora
+description: Sugiere un cambio en el flujo de dibujo o animación.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: ¿Qué intentas hacer?
+      description: Describe un caso concreto y la dificultad que encuentras.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: ¿Cómo te gustaría que funcionara?
+    validations:
+      required: true

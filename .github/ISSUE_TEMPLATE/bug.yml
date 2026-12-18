@@ -1,0 +1,43 @@
+name: Informar de un fallo
+description: Describe cómo reproducir un problema en TRAZO.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Versión de TRAZO
+      placeholder: 7.0.0-alpha.1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Instalación
+      options:
+        - Windows portable
+        - Windows con instalador
+        - Debian (.deb)
+        - Arch Linux (.pkg.tar.zst)
+        - Compilación propia
+        - Otra
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      description: Indica la herramienta, el tipo de archivo y las acciones que provocan el fallo.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: ¿Qué ocurrió y qué esperabas?
+      description: Incluye el mensaje de error si lo hay. Evita datos personales y proyectos privados.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Sistema operativo, GPU y controlador
+      description: Especialmente útil si la ventana no abre o hay errores de dibujo.

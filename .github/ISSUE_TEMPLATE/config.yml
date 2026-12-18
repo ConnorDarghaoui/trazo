@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Descargar TRAZO
+    url: https://github.com/ConnorDarghaoui/trazo/releases
+    about: Instalador y portable para Windows, paquetes para Debian y Arch Linux.
