@@ -35,8 +35,8 @@ En Windows, elige el instalador o abre el portable directamente. Ambos incluyen 
 
 | Edición por capas | Deformación por malla |
 | :--- | :--- |
-| ![Duna mira hacia arriba con su camisa de cuadros azules](assets/screenshots/portrait.png) | ![Duna salta para alcanzar una pelota roja](assets/screenshots/jump.png) |
-| **[El retrato](assets/examples/portrait.trazo?raw=1)** · Oculta la capa 3 para quitar las estrellas. La camisa y el fondo quedan intactos. | **[El salto](assets/examples/jump.trazo?raw=1)** · Arrastra el nodo de la cola en la capa 2. La pelota queda en su sitio. |
+| ![Retrato de Duna a lápiz de color, con las orejas erguidas y el pecho blanco](assets/screenshots/portrait.png) | ![Acuarela de Duna en pleno salto hacia una pelota](assets/screenshots/jump.png) |
+| **[Retrato a lápiz](assets/examples/portrait.trazo?raw=1)** · Oculta la capa 3 para quitar las estrellas. El retrato y el fondo quedan intactos. | **[Salto en acuarela](assets/examples/jump.trazo?raw=1)** · Arrastra el nodo de la cola en la capa 2. La pelota queda en su sitio. |
 
 <details>
 <summary>Ver las capas del retrato en TRAZO</summary>
