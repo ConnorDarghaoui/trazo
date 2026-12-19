@@ -14,7 +14,9 @@
 
 </div>
 
-![Perrita en el campo bajo una guirnalda de luces navideñas animadas](assets/screenshots/christmas.gif)
+![TRAZO reproduce las luces navideñas mientras avanza el cabezal por los 16 fotogramas](assets/screenshots/christmas.gif)
+
+La animación de las luces se creó en TRAZO sobre una ilustración importada. El cabezal recorre 16 fotogramas a 4 fps.
 
 ![Editor de TRAZO con un paisaje al atardecer, capas, selector de color y ocho fotogramas a 12 fps](assets/screenshots/editor.png)
 
