@@ -12,7 +12,7 @@ pub use warp::{Deformacion, TipoDeformacion};
 
 use std::fmt;
 
-pub use brush::{Muestra, RADIO_MAXIMO_PX, Trazo};
+pub use brush::{Muestra, PuntaPincel, RADIO_MAXIMO_PX, Trazo};
 pub use document::{
     Animacion, Documento, FPS_INICIALES, IdFotograma, Interpolacion, MAX_FOTOGRAMAS, MAX_PISTAS,
     Marca, Trayectoria,
@@ -20,7 +20,8 @@ pub use document::{
 pub use editing::{Mascara, Punto, Recorte, Regla};
 pub use history::{BYTES_BLOQUE, Compresor, Editor, SinCompresion};
 pub use layers::{
-    AccionCapa, Capas, EntradaCapa, Exposicion, IdCapa, IdCarpeta, MAX_CAPAS, ModoMezcla,
+    AccionCapa, Camino, Capas, EntradaCapa, Exposicion, IdCapa, IdCarpeta, MAX_CAPAS,
+    MAX_VERTICES_CAMINO, ModoMezcla, Movimiento, RutaLibre,
 };
 pub use tile::{BloqueRaster, Capa, LADO_BLOQUE_PX, Pixel};
 

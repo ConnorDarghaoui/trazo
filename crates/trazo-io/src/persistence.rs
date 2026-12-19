@@ -26,8 +26,16 @@ const FIJOS_CAPA: usize = 4 + 2 + 4 + CABECERA + 4;
 const FIJOS_CAPA_V3: usize = FIJOS_CAPA + 15;
 const POSES: &[u8; 8] = b"TRAZO\0\x06\0";
 const COPIA_POSES: &[u8; 8] = b"TRAZO\0\x06B";
+const CAPAS_PROTEGIDAS: &[u8; 8] = b"TRAZO\0\x08\0";
+const COPIA_PROTEGIDA: &[u8; 8] = b"TRAZO\0\x08B";
+const CAMINOS: &[u8; 8] = b"TRAZO\0\x09\0";
+const COPIA_CAMINOS: &[u8; 8] = b"TRAZO\0\x09B";
+const CAMINOS_LIBRES: &[u8; 8] = b"TRAZO\0\x0a\0";
+const COPIA_LIBRE: &[u8; 8] = b"TRAZO\0\x0aB";
+const MAX_RUTA_BYTES: usize = 2 + trazo_core::MAX_VERTICES_CAMINO * 4;
 const FIJOS_CAPA_V6: usize = FIJOS_CAPA_V3 + 3 + 169 * 4;
-const MAX_BYTES: usize = FIJOS_PROYECTO + MAX_CAPAS * FIJOS_CAPA_V6 + MAX_BLOQUES * REGISTRO;
+const MAX_BYTES: usize =
+    FIJOS_PROYECTO + MAX_CAPAS * (FIJOS_CAPA_V6 + 10 + MAX_RUTA_BYTES) + MAX_BLOQUES * REGISTRO;
 const MULTICAPA: &[u8; 8] = b"TRAZO\0\x02\0";
 const COPIA: &[u8; 8] = b"TRAZO\0\x02B";
 const AVANZADO: &[u8; 8] = b"TRAZO\0\x03\0";
@@ -84,6 +92,13 @@ fn entero(datos: &mut &[u8]) -> io::Result<u32> {
     Ok(u32::from_le_bytes(*bytes))
 }
 
+fn bytes_camino_libre(capa: &EntradaCapa) -> usize {
+    match capa.movimiento.as_ref().map(|m| m.datos().2) {
+        Some(trazo_core::Camino::Libre(ruta)) => 2 + ruta.puntos().len() * 4,
+        _ => 0,
+    }
+}
+
 /// @brief Codifica una colección de capas en formato 1, 2, 3 o 6.
 /// @param capas Pila de capas del fotograma.
 /// @param firma Firma base de formato 1; determina principal o respaldo en formatos 2, 3 y 6.
@@ -104,9 +119,12 @@ fn codificar(capas: &Capas, firma: &[u8; 8]) -> io::Result<Vec<u8>> {
         return Err(invalido());
     }
     let avanzado = lista.iter().any(|c| !c.es_basica());
-    let poses = lista.iter().any(|c| c.deformacion.is_some());
+    let bytes_libres: usize = lista.iter().map(bytes_camino_libre).sum();
+    let caminos = lista.iter().any(|c| c.movimiento.is_some());
+    let protegida = caminos || lista.iter().any(|c| c.bloqueada);
+    let poses = protegida || lista.iter().any(|c| c.deformacion.is_some());
     let fijos = if poses {
-        FIJOS_CAPA_V6
+        FIJOS_CAPA_V6 + if caminos { 10 } else { 0 }
     } else if avanzado {
         FIJOS_CAPA_V3
     } else {
@@ -114,11 +132,19 @@ fn codificar(capas: &Capas, firma: &[u8; 8]) -> io::Result<Vec<u8>> {
     };
     let mut datos = Vec::new();
     datos
-        .try_reserve_exact(FIJOS_PROYECTO + lista.len() * fijos + cantidad * REGISTRO)
+        .try_reserve_exact(
+            FIJOS_PROYECTO + lista.len() * fijos + cantidad * REGISTRO + bytes_libres,
+        )
         .map_err(Error::other)?;
     let marca = match (avanzado, firma == FIRMA) {
         (false, true) => MULTICAPA,
         (false, false) => COPIA,
+        (true, true) if bytes_libres != 0 => CAMINOS_LIBRES,
+        (true, false) if bytes_libres != 0 => COPIA_LIBRE,
+        (true, true) if caminos => CAMINOS,
+        (true, false) if caminos => COPIA_CAMINOS,
+        (true, true) if protegida => CAPAS_PROTEGIDAS,
+        (true, false) if protegida => COPIA_PROTEGIDA,
         (true, true) if poses => POSES,
         (true, false) if poses => COPIA_POSES,
         (true, true) => AVANZADO,
@@ -136,7 +162,10 @@ fn codificar(capas: &Capas, firma: &[u8; 8]) -> io::Result<Vec<u8>> {
         datos.extend(entrada.id.0.to_le_bytes());
         datos.extend([u8::from(entrada.visible), entrada.opacidad]);
         if avanzado {
-            datos.extend([entrada.modo.codigo(), u8::from(entrada.recortar)]);
+            datos.extend([
+                entrada.modo.codigo(),
+                u8::from(entrada.recortar) | (u8::from(entrada.bloqueada) << 1),
+            ]);
             datos.extend(entrada.carpeta.map_or(0u32, |c| c.0).to_le_bytes());
             if let Some(exp) = entrada.exposicion {
                 datos.push(1);
@@ -161,6 +190,41 @@ fn codificar(capas: &Capas, firma: &[u8; 8]) -> io::Result<Vec<u8>> {
                 }
                 for valor in p.cambios().as_flattened() {
                     datos.extend(valor.to_le_bytes());
+                }
+            } else {
+                datos.push(0);
+            }
+        }
+        if caminos {
+            if let Some(m) = &entrada.movimiento {
+                let (inicio, fin, camino, ritmo) = m.datos();
+                let (forma, delta) = match camino {
+                    trazo_core::Camino::Recta(d) => (1, *d),
+                    trazo_core::Camino::Circulo(r) => (2, [*r, 0]),
+                    trazo_core::Camino::Cuadro(d) => (3, *d),
+                    trazo_core::Camino::Libre(_) => (4, [0, 0]),
+                };
+                let ritmo = match ritmo {
+                    trazo_core::Interpolacion::Lineal => 0,
+                    trazo_core::Interpolacion::Suave => 1,
+                    trazo_core::Interpolacion::Acelerar => 2,
+                    trazo_core::Interpolacion::Frenar => 3,
+                    _ => return Err(invalido()),
+                };
+                datos.extend([forma, ritmo]);
+                datos.extend(inicio.to_le_bytes());
+                datos.extend(fin.to_le_bytes());
+                if let trazo_core::Camino::Libre(ruta) = camino {
+                    datos.extend((ruta.puntos().len() as u16).to_le_bytes());
+                    for punto in ruta.puntos() {
+                        for d in punto {
+                            datos.extend(d.to_le_bytes());
+                        }
+                    }
+                } else {
+                    for d in delta {
+                        datos.extend(d.to_le_bytes());
+                    }
                 }
             } else {
                 datos.push(0);
@@ -290,6 +354,57 @@ fn leer_pose(datos: &mut &[u8], d: Dimensiones) -> io::Result<Option<Deformacion
 }
 
 /// @brief Decodifica exactamente un fotograma sin permitir secuencias anidadas.
+fn leer_movimiento(datos: &mut &[u8], libres: bool) -> io::Result<Option<trazo_core::Movimiento>> {
+    let (&forma, resto) = datos.split_first().ok_or_else(invalido)?;
+    *datos = resto;
+    if forma == 0 {
+        return Ok(None);
+    }
+    let (&[ritmo, a, b, c, d], resto) = datos.split_first_chunk().ok_or_else(invalido)?;
+    *datos = resto;
+    let camino = if forma == 4 && libres {
+        let (&cantidad, resto) = datos.split_first_chunk::<2>().ok_or_else(invalido)?;
+        let n = usize::from(u16::from_le_bytes(cantidad));
+        if !(2..=trazo_core::MAX_VERTICES_CAMINO).contains(&n) {
+            return Err(invalido());
+        }
+        let (cuerpo, resto) = resto.split_at_checked(n * 4).ok_or_else(invalido)?;
+        let mut puntos = [[0; 2]; trazo_core::MAX_VERTICES_CAMINO];
+        for (p, &[x, y, u, v]) in puntos.iter_mut().zip(cuerpo.as_chunks::<4>().0) {
+            *p = [i16::from_le_bytes([x, y]), i16::from_le_bytes([u, v])];
+        }
+        *datos = resto;
+        trazo_core::Camino::Libre(
+            trazo_core::RutaLibre::crear(&puntos[..n]).map_err(|_| invalido())?,
+        )
+    } else {
+        let (&[x, y, u, v], resto) = datos.split_first_chunk().ok_or_else(invalido)?;
+        *datos = resto;
+        let delta = [i16::from_le_bytes([x, y]), i16::from_le_bytes([u, v])];
+        match forma {
+            1 => trazo_core::Camino::Recta(delta),
+            2 if delta[1] == 0 => trazo_core::Camino::Circulo(delta[0]),
+            3 => trazo_core::Camino::Cuadro(delta),
+            _ => return Err(invalido()),
+        }
+    };
+    let ritmo = match ritmo {
+        0 => trazo_core::Interpolacion::Lineal,
+        1 => trazo_core::Interpolacion::Suave,
+        2 => trazo_core::Interpolacion::Acelerar,
+        3 => trazo_core::Interpolacion::Frenar,
+        _ => return Err(invalido()),
+    };
+    trazo_core::Movimiento::crear(
+        u16::from_le_bytes([a, b]),
+        u16::from_le_bytes([c, d]),
+        camino,
+        ritmo,
+    )
+    .map(Some)
+    .map_err(|_| invalido())
+}
+
 fn decodificar(contenido: &[u8], dimensiones: Dimensiones, firma: &[u8; 8]) -> io::Result<Capas> {
     if contenido.len() > MAX_BYTES {
         return Err(invalido());
@@ -304,8 +419,32 @@ fn decodificar(contenido: &[u8], dimensiones: Dimensiones, firma: &[u8; 8]) -> i
         COPIA_AVANZADA
     };
     let marca_v6 = if firma == FIRMA { POSES } else { COPIA_POSES };
-    let poses = contenido.starts_with(marca_v6);
-    let (avanzado, mut datos) = if poses {
+    let marca_v8 = if firma == FIRMA {
+        CAPAS_PROTEGIDAS
+    } else {
+        COPIA_PROTEGIDA
+    };
+    let marca_v9 = if firma == FIRMA {
+        CAMINOS
+    } else {
+        COPIA_CAMINOS
+    };
+    let marca_v10 = if firma == FIRMA {
+        CAMINOS_LIBRES
+    } else {
+        COPIA_LIBRE
+    };
+    let libres = contenido.starts_with(marca_v10);
+    let caminos = libres || contenido.starts_with(marca_v9);
+    let protegida = caminos || contenido.starts_with(marca_v8);
+    let poses = protegida || contenido.starts_with(marca_v6);
+    let (avanzado, mut datos) = if libres {
+        (true, validar(contenido, marca_v10)?)
+    } else if caminos {
+        (true, validar(contenido, marca_v9)?)
+    } else if protegida {
+        (true, validar(contenido, marca_v8)?)
+    } else if poses {
         (true, validar(contenido, marca_v6)?)
     } else if contenido.starts_with(marca_v3) {
         (true, validar(contenido, marca_v3)?)
@@ -326,10 +465,11 @@ fn decodificar(contenido: &[u8], dimensiones: Dimensiones, firma: &[u8; 8]) -> i
             return Err(invalido());
         }
         datos = resto;
-        let (modo, recortar, carpeta, exposicion) = if avanzado {
+        let (modo, recortar, bloqueada, carpeta, exposicion) = if avanzado {
             let (&[codigo_modo, rec], resto) =
                 datos.split_first_chunk::<2>().ok_or_else(invalido)?;
-            if rec > 1 {
+            let maximo = if protegida { 3 } else { 1 };
+            if rec > maximo {
                 return Err(invalido());
             }
             let modo = ModoMezcla::desde_codigo(codigo_modo).ok_or_else(invalido)?;
@@ -347,12 +487,17 @@ fn decodificar(contenido: &[u8], dimensiones: Dimensiones, firma: &[u8; 8]) -> i
                 }
                 _ => return Err(invalido()),
             };
-            (modo, rec == 1, carpeta, exposicion)
+            (modo, rec & 1 != 0, rec & 2 != 0, carpeta, exposicion)
         } else {
-            (ModoMezcla::Normal, false, None, None)
+            (ModoMezcla::Normal, false, false, None, None)
         };
         let deformacion = if poses {
             leer_pose(&mut datos, dimensiones)?
+        } else {
+            None
+        };
+        let movimiento = if caminos {
+            leer_movimiento(&mut datos, libres)?
         } else {
             None
         };
@@ -370,9 +515,11 @@ fn decodificar(contenido: &[u8], dimensiones: Dimensiones, firma: &[u8; 8]) -> i
             opacidad,
             modo,
             recortar,
+            bloqueada,
             carpeta,
             exposicion,
             deformacion,
+            movimiento,
             pixeles,
         });
     }
@@ -594,7 +741,11 @@ pub fn guardar_animacion(
                 .iter()
                 .map(|c| c.pixeles.contar_bloques())
                 .sum();
-            total += n * REGISTRO + foto.lista().len() * FIJOS_CAPA_V6 + FIJOS_PROYECTO + 12;
+            total += n * REGISTRO
+                + foto.lista().len() * (FIJOS_CAPA_V6 + 10)
+                + foto.lista().iter().map(bytes_camino_libre).sum::<usize>()
+                + FIJOS_PROYECTO
+                + 12;
             n > MAX_BLOQUES || total >= MAX_ARCHIVO
         })
     };
@@ -759,6 +910,23 @@ mod pruebas {
             &[3, 0, 0],
         ] {
             assert!(leer_pose(&mut datos, d).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn rechazar_camino_libre_truncado_o_fuera_de_limites() -> std::io::Result<()> {
+        let valido = [4u8, 0, 0, 0, 5, 0, 2, 0, 0, 0, 0, 0, 8, 0, 0, 0];
+        let mut completo = valido.as_slice();
+        assert!(super::leer_movimiento(&mut completo, true)?.is_some());
+        assert!(completo.is_empty());
+        assert!(super::leer_movimiento(&mut valido.as_slice(), false).is_err());
+        for n in 0..valido.len() {
+            assert!(super::leer_movimiento(&mut &valido[..n], true).is_err());
+        }
+        for (i, byte) in [(1, 255), (6, 0), (7, 255), (8, 1), (12, 0)] {
+            let mut datos = valido;
+            datos[i] = byte;
+            assert!(super::leer_movimiento(&mut datos.as_slice(), true).is_err());
         }
         Ok(())
     }

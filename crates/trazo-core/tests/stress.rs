@@ -176,3 +176,59 @@ fn estres_mascara_lazo_bordes_y_4096_vertices() -> Result<(), Error> {
     assert!(e.memoria_bytes() <= 256 * 1024);
     Ok(())
 }
+
+#[test]
+fn contrastar_ediciones_y_errores_con_historial_denso() -> Result<(), Error> {
+    let d = Dimensiones::crear(16, 16)?;
+    let mut e = Editor::crear(Documento::crear(d), SinCompresion, 64 << 20);
+    let id = e.documento().primero();
+    let mut estados = vec![[[0; 4]; 256]];
+    let mut cursor = 0usize;
+    let mut semilla = 43u32;
+    for _ in 0..800 {
+        semilla = semilla.wrapping_mul(1664525).wrapping_add(1013904223);
+        let indice = ((semilla >> 16) & 255) as usize;
+        let (x, y) = ((indice % 16) as u32, (indice / 16) as u32);
+        match (semilla >> 28) & 7 {
+            0 => {
+                assert_eq!(e.deshacer()?, cursor != 0);
+                cursor = cursor.saturating_sub(1);
+            }
+            1 => {
+                let puede = cursor + 1 < estados.len();
+                assert_eq!(e.rehacer()?, puede);
+                cursor += usize::from(puede);
+            }
+            2 => {
+                assert_eq!(
+                    e.trazar(id, [(x, y, [1; 4]), (16, y, [1; 4])]),
+                    Err(Error::FueraDelLienzo)
+                );
+            }
+            modo => {
+                let color = if modo == 3 {
+                    [0; 4]
+                } else {
+                    [semilla as u8, modo as u8, 91, 255]
+                };
+                let mut esperado = estados[cursor];
+                let cambio = esperado[indice] != color;
+                assert_eq!(e.trazar(id, [(x, y, color)])?, cambio);
+                if cambio {
+                    esperado[indice] = color;
+                    cursor += 1;
+                    estados.truncate(cursor);
+                    estados.push(esperado);
+                }
+            }
+        }
+        let capa = e.documento().obtener_capa(id)?;
+        for (i, esperado) in estados[cursor].iter().enumerate() {
+            assert_eq!(
+                capa.leer_pixel((i % 16) as u32, (i / 16) as u32)?,
+                *esperado
+            );
+        }
+    }
+    Ok(())
+}

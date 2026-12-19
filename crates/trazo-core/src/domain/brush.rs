@@ -34,6 +34,57 @@ pub struct Muestra {
     pub radio_px: u32,
 }
 
+/// @brief Punta raster compacta. El alfa se comparte entre todos los sellos.
+pub struct PuntaPincel {
+    dimensiones: Dimensiones,
+    alfa: Vec<u8>,
+}
+
+impl PuntaPincel {
+    /// @brief Valida dimensiones, longitud y que exista tinta.
+    pub fn crear(dimensiones: Dimensiones, alfa: Vec<u8>) -> Result<Self, Error> {
+        if dimensiones.ancho_px().max(dimensiones.alto_px()) > RADIO_MAXIMO_PX
+            || alfa.len() != (dimensiones.ancho_px() * dimensiones.alto_px()) as usize
+            || alfa.iter().all(|&a| a == 0)
+        {
+            return Err(Error::DatosInvalidos);
+        }
+        Ok(Self { dimensiones, alfa })
+    }
+
+    /// @brief Repite la punta anclada a las coordenadas del documento.
+    pub fn patron(&self, x: usize, y: usize) -> u8 {
+        let ancho = self.dimensiones.ancho_px() as usize;
+        let alto = self.dimensiones.alto_px() as usize;
+        self.alfa[(y % alto) * ancho + x % ancho]
+    }
+
+    /// @brief Muestrea el centro del píxel con vecino más cercano y proporción constante.
+    pub fn alfa(&self, sello: Muestra, x: usize, y: usize) -> u8 {
+        let lado = 2 * i64::from(sello.radio_px) - 1;
+        if lado < 1 {
+            return 0;
+        }
+        let ancho = i64::from(self.dimensiones.ancho_px());
+        let alto = i64::from(self.dimensiones.alto_px());
+        let eje = ancho.max(alto);
+        let escalar = |p: usize, centro, dimension| {
+            let delta = i64::try_from(p).ok()?.checked_sub(i64::from(centro))?;
+            if delta.abs_diff(0) > (lado / 2) as u64 {
+                return None;
+            }
+            let numerador: i64 = 2 * delta * eje + lado * dimension;
+            (0..2 * lado * dimension)
+                .contains(&numerador)
+                .then(|| (numerador / (2 * lado)) as usize)
+        };
+        match (escalar(x, sello.x, ancho), escalar(y, sello.y, alto)) {
+            (Some(u), Some(v)) => self.alfa[v * ancho as usize + u],
+            _ => 0,
+        }
+    }
+}
+
 /// @brief Estado incremental de un trazo en curso.
 pub struct Trazo {
     dimensiones: Dimensiones,
@@ -79,6 +130,16 @@ impl Trazo {
         muestra: Muestra,
         mut pintar: impl FnMut(usize, usize, usize),
     ) -> Result<(), Error> {
+        self.agregar_tramos(muestra, false, |_, fila, a, b| pintar(fila, a, b))
+    }
+
+    /// @brief Emite cada tramo con la geometría del sello que lo produjo.
+    pub fn agregar_tramos(
+        &mut self,
+        muestra: Muestra,
+        cuadrado: bool,
+        mut pintar: impl FnMut(Muestra, usize, usize, usize),
+    ) -> Result<(), Error> {
         let ancho = self.dimensiones.ancho_px();
         let alto = self.dimensiones.alto_px();
         if muestra.x >= ancho || muestra.y >= alto {
@@ -105,8 +166,17 @@ impl Trazo {
             let base = (radio * (radio + 1) / 2) as usize;
             let semianchos = &SEMIANCHOS[base..=base + radio as usize];
             for fila in y.saturating_sub(radio)..=(y + radio).min(alto - 1) {
-                let mitad = u32::from(semianchos[fila.abs_diff(y) as usize]);
+                let mitad = if cuadrado {
+                    radio
+                } else {
+                    u32::from(semianchos[fila.abs_diff(y) as usize])
+                };
                 pintar(
+                    Muestra {
+                        x,
+                        y,
+                        radio_px: radio + 1,
+                    },
                     fila as usize,
                     x.saturating_sub(mitad) as usize,
                     (x + mitad).min(ancho - 1) as usize,

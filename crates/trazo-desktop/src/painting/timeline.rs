@@ -462,12 +462,10 @@ impl Pintura {
                         let tramo = rango(c);
                         let despues = pos.x > columna(c) + paso * 0.3;
                         let instante = if despues { tramo.end - 1 } else { tramo.start };
-                        let ocupado = doc.en_tiempo(canal, instante).is_some();
                         objetivo = Some((
                             canal,
                             instante,
                             despues,
-                            ocupado,
                             tramo.len() > 1,
                             fila,
                             ui.clip_rect(),
@@ -650,8 +648,9 @@ impl Pintura {
                 }
             });
         if let Some((id, origen, soltar, grupo)) = arrastre
-            && let Some((canal, t, despues, ocupado, plegado, fila, recorte, x)) = objetivo
+            && let Some((canal, t, despues, plegado, fila, recorte, x)) = objetivo
         {
+            let ocupado = doc.en_tiempo(canal, t).is_some();
             let valido = grupo || !plegado && (canal != origen || ocupado);
             let borde = x + if (grupo || canal != origen) && ocupado && despues {
                 paso - 2.
@@ -723,10 +722,7 @@ impl Pintura {
             }
         });
         let doc = self.editor.documento();
-        let total = (0..doc.pistas())
-            .map(|p| doc.duracion(p))
-            .max()
-            .unwrap_or(1);
+        let total = doc.duracion_reproduccion();
         let visible = doc.visible(self.pista());
         let eliminar =
             !self.reproduciendo() && (!self.tiempo.vacio || !self.tiempo.seleccion.is_empty());

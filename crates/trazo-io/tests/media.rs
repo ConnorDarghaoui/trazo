@@ -158,3 +158,40 @@ fn verificar_secuencia_y_video() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn importar_punta_por_alfa_o_luminosidad() -> Result<(), Box<dyn std::error::Error>> {
+    let directorio = tempdir()?;
+    let ruta = directorio.path().join("punta.png");
+    let d = Dimensiones::crear(3, 1)?;
+    let sello = trazo_core::Muestra {
+        x: 4,
+        y: 6,
+        radio_px: 2,
+    };
+    for pixeles in [
+        [[20, 30, 40, 255], [255, 255, 255, 128], [0, 0, 0, 0]],
+        [[0, 0, 0, 255], [127, 127, 127, 255], [255, 255, 255, 255]],
+    ] {
+        exportar(&ruta, d, 24, 1, |_| Ok(pixeles.to_vec()), || false)?;
+        let punta = trazo_io::importar_punta(&ruta)?;
+        assert_eq!([3, 4, 5].map(|x| punta.alfa(sello, x, 6)), [255, 128, 0]);
+        assert_eq!(punta.alfa(sello, 4, 5), 0);
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|x| punta.patron(x, 9)),
+            [255, 128, 0, 255, 128, 0]
+        );
+        std::fs::remove_file(&ruta)?;
+    }
+    let grande = Dimensiones::crear(257, 1)?;
+    exportar(
+        &ruta,
+        grande,
+        24,
+        1,
+        |_| Ok(vec![[0, 0, 0, 255]; 257]),
+        || false,
+    )?;
+    assert!(trazo_io::importar_punta(&ruta).is_err());
+    Ok(())
+}

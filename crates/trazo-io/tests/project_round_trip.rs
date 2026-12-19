@@ -176,7 +176,7 @@ fn guardar_y_recuperar_capas_avanzadas_formato_3() -> Resultado {
 
     editor.cambiar_capa(id, AccionCapa::Crear)?;
     editor.trazar(id, [(0, 0, [200, 100, 50, 180])])?;
-    editor.cambiar_capa(id, AccionCapa::CambiarModo(ModoMezcla::Superponer))?;
+    editor.cambiar_capa(id, AccionCapa::CambiarModo(ModoMezcla::LuzSuave))?;
     editor.cambiar_capa(id, AccionCapa::AlternarRecorte)?;
     editor.cambiar_capa(id, AccionCapa::AsignarCarpeta(Some(IdCarpeta(2))))?;
     editor.cambiar_capa(
@@ -386,5 +386,85 @@ fn guardar_inserciones_en_orden_de_tiempo() -> Resultado {
     assert_eq!(doc.en_tiempo(0, 2), None);
     assert_eq!(doc.obtener_capa(nuevo)?.leer_pixel(0, 0)?, [0; 4]);
     assert_eq!(doc.obtener_capa(id)?.leer_pixel(0, 0)?, [12, 40, 90, 255]);
+    Ok(())
+}
+
+#[test]
+fn guardar_capa_bloqueada_y_conservar_historial() -> Resultado {
+    use trazo_core::{AccionCapa, Documento, Editor, Error, SinCompresion};
+    use trazo_io::{abrir_capas, guardar_capas, recuperar_capas};
+    let d = Dimensiones::crear(16, 16)?;
+    let mut editor = Editor::crear(Documento::crear(d), SinCompresion, 1024 * 1024);
+    let id = editor.documento().primero();
+    editor.trazar(id, [(2, 3, [10, 20, 30, 255])])?;
+    let libre = editor.documento().capas(id)?.clone();
+    editor.cambiar_capa(id, AccionCapa::AlternarBloqueo)?;
+    assert_eq!(
+        editor.trazar(id, [(2, 3, [0; 4])]),
+        Err(Error::CapaInvalida)
+    );
+    let bloqueada = editor.documento().capas(id)?.clone();
+    let dir = tempdir()?;
+    let ruta = dir.path().join("protegida.trazo");
+    guardar_capas(&ruta, &bloqueada, None, || false)?;
+    assert!(abrir_capas(&ruta, d)? == bloqueada);
+    assert!(editor.deshacer()?);
+    assert!(editor.documento().capas(id)? == &libre);
+    assert!(editor.rehacer()?);
+    assert!(editor.documento().capas(id)? == &bloqueada);
+    guardar_capas(&ruta, &libre, Some(&bloqueada), || false)?;
+    assert!(recuperar_capas(&ruta, d)? == bloqueada);
+    Ok(())
+}
+
+#[test]
+fn reabrir_camino_y_conservar_el_dibujo_base() -> Resultado {
+    use trazo_core::{
+        AccionCapa, Camino, Deformacion, Documento, Editor, Interpolacion, Movimiento,
+        SinCompresion, TipoDeformacion,
+    };
+    use trazo_io::{abrir_capas, guardar_capas};
+    let d = Dimensiones::crear(32, 32)?;
+    let mut editor = Editor::crear(Documento::crear(d), SinCompresion, 1024 * 1024);
+    let id = editor.documento().primero();
+    editor.trazar(id, [(7, 9, [30, 60, 90, 255])])?;
+    let camino = Movimiento::crear(2, 6, Camino::Circulo(12), Interpolacion::Lineal)?;
+    assert_eq!(camino.desplazamiento(2), Some([0, 0]));
+    assert_eq!(camino.desplazamiento(3), Some([12, 12]));
+    assert_eq!(camino.desplazamiento(6), Some([0, 0]));
+    let pose = Deformacion::crear(
+        d,
+        TipoDeformacion::Malla {
+            columnas: 1,
+            filas: 1,
+            bicubica: false,
+        },
+    )?
+    .mover(&[1], [4, 1])?;
+    editor.cambiar_capa(id, AccionCapa::Deformar(Some(pose)))?;
+    let dir = tempdir()?;
+    let cuadro = Movimiento::crear(2, 6, Camino::Cuadro([-12, 8]), Interpolacion::Suave)?;
+    let libre = Movimiento::crear(
+        2,
+        6,
+        Camino::Libre(trazo_core::RutaLibre::crear(&[[0, 0], [9, 2], [1, 9]])?),
+        Interpolacion::Lineal,
+    )?;
+    for (nombre, movimiento) in [
+        ("libre", libre),
+        ("circulo", camino.clone()),
+        ("cuadro", cuadro),
+    ] {
+        editor.cambiar_capa(id, AccionCapa::Enlazar(Some(movimiento)))?;
+        let original = editor.documento().capas(id)?;
+        let ruta = dir.path().join(format!("{nombre}.trazo"));
+        guardar_capas(&ruta, original, None, || false)?;
+        assert!(abrir_capas(&ruta, d)? == *original);
+    }
+    assert!(editor.deshacer()?);
+    assert_eq!(
+        editor.documento().capas(id)?.activa().movimiento.as_ref(),
+        Some(&camino)
+    );
     Ok(())
 }

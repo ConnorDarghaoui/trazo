@@ -215,12 +215,15 @@ impl Lienzo {
             egui::Panel::right("layers")
                 .default_size(270.)
                 .show(ui, |ui| {
-                    ui.add_enabled_ui(disponible && self.pintura.editable(), |ui| {
-                        if !amplio {
-                            self.pintura.ajustes(ui, false);
-                            ui.separator();
-                        }
-                        self.pintura.panel_capas(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_enabled_ui(disponible && self.pintura.editable(), |ui| {
+                            if !amplio {
+                                self.pintura.ajustes(ui, false);
+                                ui.separator();
+                            }
+                            self.pintura.panel_capas(ui);
+                            self.pintura.panel_movimiento(ui);
+                        });
                     });
                 });
         }

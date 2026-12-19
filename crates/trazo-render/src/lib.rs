@@ -4,11 +4,16 @@
 mod warp;
 
 use trazo_core::{
-    Capa, Capas, Documento, Error, IdFotograma, LADO_BLOQUE_PX, MAX_PISTAS, ModoMezcla, Pixel,
-    Renderizador,
+    Capa, Capas, Dimensiones, Documento, EntradaCapa, Error, IdFotograma, LADO_BLOQUE_PX,
+    MAX_PISTAS, ModoMezcla, Pixel, Renderizador,
 };
 
-type Pistas<'a> = [Option<(&'a Capas, Option<&'a [Pixel]>)>; MAX_PISTAS as usize];
+type Dibujo<'a> = Option<(&'a Capas, Option<&'a [Pixel]>)>;
+
+struct Pistas<'a> {
+    dibujos: [Dibujo<'a>; MAX_PISTAS as usize],
+    enlazadas: [Vec<&'a EntradaCapa>; MAX_PISTAS as usize],
+}
 
 /// @brief Motor de composición por CPU en sRGB recto sin conversión de color.
 pub struct MotorCpu;
@@ -63,6 +68,32 @@ fn mezclar_canal(cb: u32, cs: u32, modo: ModoMezcla) -> u32 {
         ModoMezcla::Aclarar => cb.max(cs),
         ModoMezcla::Diferencia => cb.abs_diff(cs),
         ModoMezcla::Exclusion => cb + cs - div255_amplio(2 * cb * cs),
+        ModoMezcla::Sobreexponer => match (cb, cs) {
+            (0, _) => 0,
+            (_, 255) => 255,
+            _ => ((255 * cb + (255 - cs) / 2) / (255 - cs)).min(255),
+        },
+        ModoMezcla::Subexponer => match (cb, cs) {
+            (255, _) => 255,
+            (_, 0) => 0,
+            _ => 255 - ((255 * (255 - cb) + cs / 2) / cs).min(255),
+        },
+        ModoMezcla::LuzFuerte => mezclar_canal(cs, cb, ModoMezcla::Superponer),
+        ModoMezcla::LuzSuave => {
+            let b = f64::from(cb) / 255.;
+            let s = f64::from(cs) / 255.;
+            let valor = if cs <= 127 {
+                b - (1. - 2. * s) * b * (1. - b)
+            } else {
+                let d = if cb <= 63 {
+                    ((16. * b - 12.) * b + 4.) * b
+                } else {
+                    b.sqrt()
+                };
+                b + (2. * s - 1.) * (d - b)
+            };
+            (valor * 255.).round() as u32
+        }
     }
 }
 
@@ -74,28 +105,56 @@ fn dividir(numerador: u32, inverso: f64) -> u8 {
     (f64::from(numerador) * inverso + 1e-9) as u8
 }
 
+// n < 2^24 y d <= 65025 son exactos en f32. Hasta 255,5 el error de
+// redondeo (<= 2^-17) es menor que la distancia mínima 1/d a otro entero.
+#[inline]
+fn dividir_normal(n: u32, d: u32) -> u8 {
+    (n as f32 / d as f32) as u8
+}
+
 fn resolver_pistas<'a>(
     doc: &'a Documento,
     tiempo: usize,
     previa: Option<(IdFotograma, &'a [Pixel])>,
 ) -> Result<Pistas<'a>, Error> {
-    let mut pistas = [None; MAX_PISTAS as usize];
-    for (pista, entrada) in (0..doc.pistas()).zip(pistas.iter_mut()) {
-        if doc.visible(pista)
+    let mut dibujos = [None; MAX_PISTAS as usize];
+    let mut enlazadas: [_; MAX_PISTAS as usize] = std::array::from_fn(|_| Vec::new());
+    let indice = u32::try_from(tiempo).map_err(|_| Error::DatosInvalidos)?;
+    let mut visibles = [false; MAX_PISTAS as usize];
+    for (pista, entrada) in (0..doc.pistas()).zip(dibujos.iter_mut()) {
+        visibles[usize::from(pista)] = doc.visible(pista);
+        if visibles[usize::from(pista)]
             && let Some(id) = doc.en_tiempo(pista, tiempo)
         {
             let vista = previa.filter(|(activo, _)| *activo == id).map(|(_, p)| p);
             *entrada = Some((doc.capas(id)?, vista));
         }
     }
-    Ok(pistas)
+    for (canal, capa) in doc.capas_en_movimiento() {
+        let i = usize::from(canal);
+        let expuesta = capa.movimiento.as_ref().is_some_and(|m| {
+            let (inicio, fin, ..) = m.datos();
+            (u32::from(inicio)..=u32::from(fin)).contains(&indice)
+        });
+        if expuesta
+            && capa.visible
+            && capa.opacidad > 0
+            && visibles[i]
+            && !dibujos[i]
+                .is_some_and(|(capas, _)| capas.lista().iter().any(|c| std::ptr::eq(c, capa)))
+        {
+            enlazadas[i].try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            enlazadas[i].push(capa);
+        }
+    }
+    Ok(Pistas { dibujos, enlazadas })
 }
 
 /// @brief Mezcla `frente` sobre `fondo` en sRGB recto redondeando al entero más cercano.
 /// @param fondo Píxel destino acumulado in situ.
 /// @param frente Píxel superior a componer.
 #[inline]
-fn mezclar<const RECIPROCO: bool>(fondo: &mut Pixel, frente: Pixel) {
+fn mezclar<const FLOTANTE: bool>(fondo: &mut Pixel, frente: Pixel) {
     match frente[3] {
         0 => return,
         255 => {
@@ -122,20 +181,58 @@ fn mezclar<const RECIPROCO: bool>(fondo: &mut Pixel, frente: Pixel) {
     let a = alfa * 255;
     let b = u32::from(fondo[3]) * (255 - alfa);
     let suma = a + b;
-    let inverso = if RECIPROCO {
-        1.0 / f64::from(suma)
-    } else {
-        0.0
-    };
     for i in 0..3 {
         let numerador = u32::from(frente[i]) * a + u32::from(fondo[i]) * b + suma / 2;
-        fondo[i] = if RECIPROCO {
-            dividir(numerador, inverso)
+        fondo[i] = if FLOTANTE {
+            dividir_normal(numerador, suma)
         } else {
             (numerador / suma) as u8
         };
     }
     fondo[3] = div255(suma).to_le_bytes()[0];
+}
+
+#[inline]
+fn mezclar_tramo(destino: &mut [Pixel], origen: &[Pixel]) {
+    let medio = origen.len() / 2;
+    if origen.len() >= 16 && origen[medio] == origen[medio + 1] {
+        mezclar_grupos(destino, origen);
+    } else {
+        for (f, &p) in destino.iter_mut().zip(origen) {
+            mezclar::<true>(f, p);
+        }
+    }
+}
+
+/// @brief Reutiliza una mezcla cuando los 16 pares RGBA son idénticos.
+#[inline(never)]
+fn mezclar_grupos(destino: &mut [Pixel], origen: &[Pixel]) {
+    let (fondos, resto) = destino.as_chunks_mut::<16>();
+    let (frentes, cola) = origen.as_chunks::<16>();
+    for (fondo, frente) in fondos.iter_mut().zip(frentes) {
+        if frente[1..] == frente[..15] {
+            match frente[0][3] {
+                0 => continue,
+                255 => {
+                    fondo.fill(frente[0]);
+                    continue;
+                }
+                _ if fondo[1..] == fondo[..15] => {
+                    let mut pixel = fondo[0];
+                    mezclar::<true>(&mut pixel, frente[0]);
+                    fondo.fill(pixel);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        for (f, &p) in fondo.iter_mut().zip(frente) {
+            mezclar::<true>(f, p);
+        }
+    }
+    for (f, &p) in resto.iter_mut().zip(cola) {
+        mezclar::<true>(f, p);
+    }
 }
 
 /// @brief Compone `frente` sobre `fondo` aplicando `modo` según Porter-Duff `source-over`.
@@ -206,9 +303,7 @@ impl MotorCpu {
         destino.fill([0; 4]);
         for capa in capas {
             capa.recorrer_segmentos(|inicio, segmento| {
-                for (fondo, &frente) in destino[inicio..].iter_mut().zip(segmento) {
-                    mezclar::<true>(fondo, frente);
-                }
+                mezclar_tramo(&mut destino[inicio..inicio + segmento.len()], segmento);
             })?;
         }
         Ok(())
@@ -234,8 +329,9 @@ impl MotorCpu {
     #[allow(clippy::too_many_arguments)]
     fn componer_fotograma_en(
         &self,
-        capas: &Capas,
-        previa: Option<&[Pixel]>,
+        dimensiones: Dimensiones,
+        dibujo: Dibujo<'_>,
+        enlazadas: &[&EntradaCapa],
         indice: u32,
         [x, y]: [usize; 2],
         [ancho, alto]: [usize; 2],
@@ -243,7 +339,7 @@ impl MotorCpu {
         base_alfa: &mut Vec<u8>,
         deformado: &mut Vec<Pixel>,
     ) -> Result<(), Error> {
-        let dimensiones = capas.dimensiones();
+        let previa = dibujo.and_then(|(_, previa)| previa);
         let columnas =
             usize::try_from(dimensiones.ancho_px()).map_err(|_| Error::DimensionInvalida)?;
         let filas = usize::try_from(dimensiones.alto_px()).map_err(|_| Error::DimensionInvalida)?;
@@ -261,10 +357,13 @@ impl MotorCpu {
             .try_reserve_exact(pixeles_region)
             .map_err(|_| Error::SinMemoria)?;
         salida.resize(pixeles_region, [0; 4]);
-        let usa_recorte = capas
-            .lista()
-            .iter()
-            .any(|c| c.visible && c.activa_en_fotograma(indice) && c.opacidad > 0 && c.recortar);
+        let capas = dibujo
+            .into_iter()
+            .flat_map(|(c, _)| c.lista())
+            .chain(enlazadas.iter().copied());
+        let activas =
+            capas.filter(|c| c.visible && c.activa_en_fotograma(indice) && c.opacidad > 0);
+        let usa_recorte = activas.clone().any(|c| c.recortar);
         if usa_recorte {
             base_alfa.clear();
             base_alfa
@@ -274,11 +373,7 @@ impl MotorCpu {
         }
         let mut hay_base = false;
         let lado = usize::try_from(LADO_BLOQUE_PX).map_err(|_| Error::DimensionInvalida)?;
-        for entrada in capas
-            .lista()
-            .iter()
-            .filter(|c| c.visible && c.activa_en_fotograma(indice) && c.opacidad > 0)
-        {
+        for entrada in activas {
             let actualizar_base = !entrada.recortar && usa_recorte;
             if actualizar_base {
                 base_alfa.fill(0);
@@ -293,9 +388,7 @@ impl MotorCpu {
                 && !aplicar_recorte;
             let mut componer = |inicio: usize, origen: &[Pixel]| {
                 if ruta_rapida {
-                    for (fondo, &frente) in salida[inicio..].iter_mut().zip(origen) {
-                        mezclar::<true>(fondo, frente);
-                    }
+                    mezclar_tramo(&mut salida[inicio..inicio + origen.len()], origen);
                     return;
                 }
                 let op = u32::from(opacidad);
@@ -316,7 +409,7 @@ impl MotorCpu {
                     mezclar_modo(&mut salida[idx], frente, modo);
                 }
             };
-            if entrada.id == capas.activa().id
+            if dibujo.is_some_and(|(capas, _)| std::ptr::eq(entrada, capas.activa()))
                 && let Some(previa) = previa
             {
                 for fila in 0..alto {
@@ -325,24 +418,42 @@ impl MotorCpu {
                 }
                 continue;
             }
+            let [dx, dy] = if let Some(movimiento) = &entrada.movimiento {
+                let Some(delta) = movimiento.desplazamiento(indice) else {
+                    continue;
+                };
+                delta
+            } else {
+                [0; 2]
+            };
             if let Some(pose) = &entrada.deformacion {
-                self.deformar_en(&entrada.pixeles, pose, [x, y], [ancho, alto], deformado)?;
+                self.deformar_trasladada_en(
+                    &entrada.pixeles,
+                    pose,
+                    [x as i32 - dx, y as i32 - dy],
+                    [ancho, alto],
+                    deformado,
+                )?;
                 componer(0, deformado);
                 continue;
             }
             for ((bx, by), bloque) in entrada.pixeles.bloques() {
-                let izquierda = usize::try_from(bx).map_err(|_| Error::DimensionInvalida)? * lado;
-                let arriba = usize::try_from(by).map_err(|_| Error::DimensionInvalida)? * lado;
-                let desde = x.max(izquierda);
-                let hasta = (x + ancho).min(izquierda + lado);
+                let ox = bx as i32 * lado as i32;
+                let oy = by as i32 * lado as i32;
+                let izquierda = ox + dx;
+                let arriba = oy + dy;
+                let desde = (x as i32).max(izquierda);
+                let hasta =
+                    ((x + ancho) as i32).min(izquierda + (lado as i32).min(columnas as i32 - ox));
                 if desde >= hasta {
                     continue;
                 }
-                for fila in y.max(arriba)..(y + alto).min(arriba + lado) {
-                    let inicio = (fila - arriba) * lado + (desde - izquierda);
+                let fin = ((y + alto) as i32).min(arriba + (lado as i32).min(filas as i32 - oy));
+                for fila in (y as i32).max(arriba)..fin {
+                    let inicio = (fila - arriba) as usize * lado + (desde - izquierda) as usize;
                     componer(
-                        (fila - y) * ancho + (desde - x),
-                        &bloque[inicio..inicio + (hasta - desde)],
+                        (fila as usize - y) * ancho + (desde as usize - x),
+                        &bloque[inicio..inicio + (hasta - desde) as usize],
                     );
                 }
             }
@@ -365,8 +476,9 @@ impl MotorCpu {
         let mut base_alfa = Vec::new();
         let mut deformado = Vec::new();
         self.componer_fotograma_en(
-            capas,
-            previa,
+            capas.dimensiones(),
+            Some((capas, previa)),
+            &[],
             indice,
             origen,
             tamano,
@@ -392,8 +504,20 @@ fn validar_region(doc: &Documento, origen: [usize; 2], [w, h]: [usize; 2]) -> Re
 
 /// @brief Indica si componer estas pistas reservará búferes auxiliares (`frente`, recorte o pose).
 fn requiere_auxiliares(pistas: &Pistas<'_>) -> bool {
-    pistas.iter().flatten().count() > 1
-        || pistas.iter().flatten().any(|&(capas, _)| {
+    pistas
+        .dibujos
+        .iter()
+        .zip(&pistas.enlazadas)
+        .filter(|(local, extra)| local.is_some() || !extra.is_empty())
+        .take(2)
+        .count()
+        > 1
+        || pistas
+            .enlazadas
+            .iter()
+            .flatten()
+            .any(|c| c.deformacion.is_some())
+        || pistas.dibujos.iter().flatten().any(|&(capas, _)| {
             capas
                 .lista()
                 .iter()
@@ -418,19 +542,37 @@ impl MotorCpu {
     ) -> Result<(), Error> {
         let indice = u32::try_from(tiempo).map_err(|_| Error::DatosInvalidos)?;
         let mut tiene_salida = false;
-        for &(capas, vista) in pistas.iter().flatten() {
+        let dimensiones = doc.capas(doc.primero())?.dimensiones();
+        for (&dibujo, enlazadas) in pistas.dibujos.iter().zip(&pistas.enlazadas) {
+            if dibujo.is_none() && enlazadas.is_empty() {
+                continue;
+            }
             if !tiene_salida {
                 self.componer_fotograma_en(
-                    capas, vista, indice, origen, tamano, salida, base_alfa, deformado,
+                    dimensiones,
+                    dibujo,
+                    enlazadas,
+                    indice,
+                    origen,
+                    tamano,
+                    salida,
+                    base_alfa,
+                    deformado,
                 )?;
                 tiene_salida = true;
             } else {
                 self.componer_fotograma_en(
-                    capas, vista, indice, origen, tamano, frente, base_alfa, deformado,
+                    dimensiones,
+                    dibujo,
+                    enlazadas,
+                    indice,
+                    origen,
+                    tamano,
+                    frente,
+                    base_alfa,
+                    deformado,
                 )?;
-                for (f, &p) in salida.iter_mut().zip(frente.iter()) {
-                    mezclar::<true>(f, p);
-                }
+                mezclar_tramo(salida, frente);
             }
         }
         if tiene_salida {
@@ -558,10 +700,7 @@ impl MotorCpu {
         if cebolla == Cebolla::default() {
             return Ok(datos);
         }
-        let fin = (0..doc.pistas())
-            .map(|p| doc.duracion(p))
-            .max()
-            .unwrap_or(0);
+        let fin = doc.duracion_reproduccion();
         // El primer fantasma aplicado queda más cerca del dibujo actual.
         for (cantidad, anteriores, tinte) in [
             (cebolla.anteriores, true, [78, 136, 240]),
@@ -579,7 +718,9 @@ impl MotorCpu {
                     continue;
                 };
                 let pistas = resolver_pistas(doc, vecino_t, None)?;
-                if pistas.iter().all(Option::is_none) {
+                if pistas.dibujos.iter().all(Option::is_none)
+                    && pistas.enlazadas.iter().all(Vec::is_empty)
+                {
                     continue;
                 }
                 for fila in (0..alto).step_by(FRANJA) {
@@ -628,8 +769,9 @@ impl MotorCpu {
         let mut deformado = Vec::new();
         for y in (0..alto).step_by(16) {
             self.componer_fotograma_en(
-                capas,
-                None,
+                capas.dimensiones(),
+                Some((capas, None)),
+                &[],
                 tiempo,
                 [0, y],
                 [ancho, 16],
@@ -694,7 +836,46 @@ fn aplicar_silueta(
 
 #[cfg(test)]
 mod pruebas {
-    use super::{div255, div255_amplio, dividir};
+    use super::{div255, div255_amplio, dividir, dividir_normal, mezclar, mezclar_tramo};
+
+    #[test]
+    fn comparar_tramos_y_colas_con_composicion_entera() {
+        for largo in 0..=49 {
+            for alfa in [0, 1, 127, 254, 255] {
+                for variable in [false, true] {
+                    let mut base = [[90, 48, 0, 119]; 49];
+                    let mut frente = [[1, 209, 66, alfa]; 49];
+                    for i in 16..32 {
+                        base[i][1] = i as u8;
+                        if variable {
+                            frente[i][0] = i as u8;
+                        }
+                    }
+                    let mut esperado = base;
+                    for (f, &p) in esperado[..largo].iter_mut().zip(&frente) {
+                        mezclar::<false>(f, p);
+                    }
+                    mezclar_tramo(&mut base[..largo], &frente[..largo]);
+                    assert_eq!(base, esperado);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn conservar_color_para_todos_los_pares_de_alfa() {
+        for alfa_base in 0..=255 {
+            for alfa_frente in 0..=255 {
+                let base = [17, 119, 238, alfa_base];
+                let frente = [17, 119, 238, alfa_frente];
+                let mut entero = base;
+                let mut rapido = base;
+                mezclar::<false>(&mut entero, frente);
+                mezclar::<true>(&mut rapido, frente);
+                assert_eq!(rapido, entero);
+            }
+        }
+    }
 
     #[test]
     fn conservar_cocientes_a_ambos_lados_de_cada_entero() {
@@ -704,6 +885,7 @@ mod pruebas {
                 let n: u32 = q * d;
                 for candidato in [n.saturating_sub(1), n, n + 1] {
                     if candidato / d <= 255 {
+                        assert_eq!(u32::from(dividir_normal(candidato, d)), candidato / d);
                         assert_eq!(u32::from(dividir(candidato, inverso)), candidato / d);
                     }
                 }

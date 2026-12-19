@@ -107,3 +107,51 @@ fn conservar_muestreo_al_rotar_45_grados() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[test]
+fn rellenar_rectangulo_uniforme_sin_bits_y_conservar_huecos() -> Result<(), Error> {
+    let d = Dimensiones::crear(7, 5)?;
+    let limite = Mascara::seleccionar(d, &[(1, 1), (5, 3)])?;
+    let mut pixeles = [[1; 4]; 35];
+    for inicio in [(1, 1), (3, 2), (5, 3)] {
+        let region = Mascara::region(d, &pixeles, inicio, Some(&limite))?;
+        assert_eq!(region.memoria_bytes(), 0);
+        assert!(region.puntos().eq(limite.puntos()));
+    }
+    pixeles[16] = [0; 4];
+    let region = Mascara::region(d, &pixeles, (5, 3), Some(&limite))?;
+    assert!(region.puntos().eq(limite.puntos().filter(|&p| p != (2, 2))));
+    Ok(())
+}
+
+#[test]
+fn comparar_relleno_con_conectividad_en_todas_las_imagenes_de_3_por_3() -> Result<(), Error> {
+    let d = Dimensiones::crear(3, 3)?;
+    for patron in 0u16..512 {
+        let pixeles = std::array::from_fn::<_, 9, _>(|i| [((patron >> i) & 1) as u8; 4]);
+        for inicio in 0..9 {
+            let mut esperados = [false; 9];
+            esperados[inicio] = true;
+            for _ in 0..8 {
+                for i in 0..9 {
+                    if pixeles[i] == pixeles[inicio] {
+                        esperados[i] |= (i >= 3 && esperados[i - 3])
+                            || (i < 6 && esperados[i + 3])
+                            || (i % 3 != 0 && esperados[i - 1])
+                            || (i % 3 != 2 && esperados[i + 1]);
+                    }
+                }
+            }
+            let region = Mascara::region(
+                d,
+                &pixeles,
+                ((inicio % 3) as u32, (inicio / 3) as u32),
+                None,
+            )?;
+            for (i, esperado) in esperados.into_iter().enumerate() {
+                assert_eq!(region.contiene(((i % 3) as u32, (i / 3) as u32)), esperado);
+            }
+        }
+    }
+    Ok(())
+}

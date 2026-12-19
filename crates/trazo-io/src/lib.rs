@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use trazo_core::{DestinoImagen, Dimensiones, Error, Pixel};
 
 pub use compression::Lz4;
-pub use media::{exportar, importar_imagen};
+pub use media::{exportar, importar_imagen, importar_punta};
 pub use persistence::{
     abrir_animacion, abrir_capas, abrir_fotograma, abrir_proyecto, autoguardar, guardar_animacion,
     guardar_capas, guardar_incremental, guardar_proyecto, importar_legacy, recuperar_animacion,

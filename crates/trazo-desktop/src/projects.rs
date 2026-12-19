@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use trazo_core::{Animacion, Capas};
 use trazo_io::{
     abrir_animacion, autoguardar, guardar_incremental, importar_imagen, importar_legacy,
-    recuperar_animacion, recuperar_autoguardado,
+    importar_punta, recuperar_animacion, recuperar_autoguardado,
 };
 
 use crate::painting::Pintura;
@@ -29,10 +29,16 @@ enum Accion {
     Importar,
     Imagen,
     ImportarCapa,
+    ImportarPunta,
     Exportar,
     ExportarCapa,
     Abrir,
     Recuperar,
+}
+
+enum ResultadoArchivo {
+    Documento(Animacion),
+    Punta(trazo_core::PuntaPincel),
 }
 
 /// @brief Tarea de E/S en segundo plano con señal atómica de cancelación.
@@ -40,7 +46,7 @@ struct Trabajo {
     accion: Accion,
     ruta: PathBuf,
     cancelar: Arc<AtomicBool>,
-    hilo: JoinHandle<io::Result<Animacion>>,
+    hilo: JoinHandle<io::Result<ResultadoArchivo>>,
 }
 
 /// @brief Gestor de una sola operación de archivo concurrente por ventana.
@@ -100,7 +106,11 @@ impl Archivos {
                 .unwrap_or_else(|| PathBuf::from(&self.nombre))
         } else if matches!(
             accion,
-            Accion::Imagen | Accion::ImportarCapa | Accion::Exportar | Accion::ExportarCapa
+            Accion::Imagen
+                | Accion::ImportarCapa
+                | Accion::ImportarPunta
+                | Accion::Exportar
+                | Accion::ExportarCapa
         ) {
             PathBuf::from(&self.medio)
         } else {
@@ -111,6 +121,7 @@ impl Archivos {
             Accion::Importar
                 | Accion::Imagen
                 | Accion::ImportarCapa
+                | Accion::ImportarPunta
                 | Accion::Exportar
                 | Accion::ExportarCapa
         ) && ruta.extension().is_none_or(|e| e != "trazo")
@@ -121,6 +132,18 @@ impl Archivos {
             ));
         }
         let destino = ruta.clone();
+        if accion == Accion::ImportarPunta {
+            let hilo = thread::Builder::new()
+                .spawn(move || importar_punta(&destino).map(ResultadoArchivo::Punta))?;
+            self.trabajo = Some(Trabajo {
+                accion,
+                ruta,
+                cancelar: Arc::new(AtomicBool::new(false)),
+                hilo,
+            });
+            self.aviso = "Cargando punta…".into();
+            return Ok(());
+        }
         let capa = if accion == Accion::ExportarCapa {
             if ruta.extension().and_then(|e| e.to_str()).is_none_or(|e| {
                 !["png", "jpg", "jpeg", "webp"]
@@ -166,30 +189,36 @@ impl Archivos {
         };
         let cancelar = Arc::new(AtomicBool::new(false));
         let solicitado = cancelar.clone();
-        let hilo = thread::Builder::new().spawn(move || match accion {
-            Accion::Automatico => {
-                autoguardar(&destino, &capa, base.as_ref())?;
-                Ok(capa)
-            }
-            Accion::Restaurar => recuperar_autoguardado(&destino, capa.dimensiones()),
-            Accion::Imagen | Accion::ImportarCapa => {
-                Ok(Capas::inicial(importar_imagen(&destino, Some(capa.dimensiones()))?).into())
-            }
-            Accion::Exportar | Accion::ExportarCapa => {
-                crate::media::exportar_animacion(&destino, &capa, posicion, || {
-                    solicitado.load(Ordering::Relaxed)
-                })?;
-                Ok(capa)
-            }
-            Accion::Importar => importar_legacy(&destino, capa.dimensiones()),
-            Accion::Abrir => abrir_animacion(&destino, capa.dimensiones()),
-            Accion::Recuperar => recuperar_animacion(&destino, capa.dimensiones()),
-            Accion::Guardar => {
-                guardar_incremental(&destino, &capa, base.as_ref(), || {
-                    solicitado.load(Ordering::Relaxed)
-                })?;
-                Ok(capa)
-            }
+        let hilo = thread::Builder::new().spawn(move || {
+            let resultado = match accion {
+                Accion::Automatico => {
+                    autoguardar(&destino, &capa, base.as_ref())?;
+                    Ok(capa)
+                }
+                Accion::Restaurar => recuperar_autoguardado(&destino, capa.dimensiones()),
+                Accion::Imagen | Accion::ImportarCapa => {
+                    Ok(Capas::inicial(importar_imagen(&destino, Some(capa.dimensiones()))?).into())
+                }
+                Accion::Exportar | Accion::ExportarCapa => {
+                    crate::media::exportar_animacion(&destino, &capa, posicion, || {
+                        solicitado.load(Ordering::Relaxed)
+                    })?;
+                    Ok(capa)
+                }
+                Accion::Importar => importar_legacy(&destino, capa.dimensiones()),
+                Accion::Abrir => abrir_animacion(&destino, capa.dimensiones()),
+                Accion::Recuperar => recuperar_animacion(&destino, capa.dimensiones()),
+                Accion::Guardar => {
+                    guardar_incremental(&destino, &capa, base.as_ref(), || {
+                        solicitado.load(Ordering::Relaxed)
+                    })?;
+                    Ok(capa)
+                }
+                Accion::ImportarPunta => {
+                    return Err(io::Error::other("Acción de archivo incompatible"));
+                }
+            };
+            resultado.map(ResultadoArchivo::Documento)
         })?;
         self.trabajo = Some(Trabajo {
             accion,
@@ -212,6 +241,14 @@ impl Archivos {
             .hilo
             .join()
             .map_err(|_| io::Error::other("Falló la tarea de archivo"))??;
+        let capa = match capa {
+            ResultadoArchivo::Documento(capa) => capa,
+            ResultadoArchivo::Punta(punta) => {
+                pintura.cargar_punta(punta);
+                self.aviso = "Punta cargada".into();
+                return Ok(());
+            }
+        };
         match trabajo.accion {
             Accion::Automatico => {
                 self.copia = Some((trabajo.ruta, capa));
@@ -230,6 +267,9 @@ impl Archivos {
             Accion::Exportar | Accion::ExportarCapa => {
                 self.aviso = "Exportado".into();
                 return Ok(());
+            }
+            Accion::ImportarPunta => {
+                return Err(io::Error::other("Resultado de punta incompatible"));
             }
             Accion::ImportarCapa => {
                 pintura
@@ -320,6 +360,13 @@ impl Archivos {
                         .clicked()
                     {
                         iniciar = Some(Accion::ImportarCapa);
+                    }
+                    if ui
+                        .button("Importar punta")
+                        .on_hover_text("Usa la ruta de imagen indicada arriba")
+                        .clicked()
+                    {
+                        iniciar = Some(Accion::ImportarPunta);
                     }
                     if ui.button("Exportar capa").clicked() {
                         iniciar = Some(Accion::ExportarCapa);

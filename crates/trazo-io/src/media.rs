@@ -15,6 +15,7 @@ use tempfile::{NamedTempFile, tempdir_in};
 use trazo_core::{Capa, Dimensiones, Pixel};
 
 const MAX_PIXELES: u32 = 8192 * 8192;
+const MAX_PUNTA_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ENTRADA_BYTES: u64 = 256 * 1024 * 1024;
 
 /// @brief Evita crear una consola al exportar desde la ventana de Windows.
@@ -44,14 +45,16 @@ fn medir(d: Dimensiones) -> io::Result<usize> {
     Ok(total as usize)
 }
 
-/// @brief Importa PNG, JPEG o WebP por firma como capa RGBA8.
-/// @param lienzo Tamaño de destino opcional. Ancla la imagen arriba a la izquierda.
-pub fn importar_imagen(ruta: &Path, lienzo: Option<Dimensiones>) -> io::Result<Capa> {
+fn decodificar_imagen(
+    ruta: &Path,
+    lienzo: Option<Dimensiones>,
+    presupuesto: u64,
+) -> io::Result<(Dimensiones, image::RgbaImage)> {
     if !std::fs::metadata(ruta)?.is_file() {
         return Err(invalido("Selecciona un archivo de imagen regular"));
     }
     let archivo = File::open(ruta)?;
-    if archivo.metadata()?.len() > MAX_ENTRADA_BYTES {
+    if archivo.metadata()?.len() > presupuesto {
         return Err(invalido("El archivo supera el límite de entrada"));
     }
     let mut lector = ImageReader::new(BufReader::new(archivo)).with_guessed_format()?;
@@ -64,19 +67,46 @@ pub fn importar_imagen(ruta: &Path, lienzo: Option<Dimensiones>) -> io::Result<C
     let mut limites = Limits::default();
     limites.max_image_width = Some(lienzo.map_or(16384, Dimensiones::ancho_px));
     limites.max_image_height = Some(lienzo.map_or(16384, Dimensiones::alto_px));
-    limites.max_alloc = Some(MAX_ENTRADA_BYTES);
+    limites.max_alloc = Some(presupuesto);
     lector.limits(limites);
     let decodificador = lector.into_decoder().map_err(io::Error::other)?;
     let (ancho, alto) = decodificador.dimensions();
     let origen = Dimensiones::crear(ancho, alto).map_err(io::Error::other)?;
     medir(origen)?;
-    let destino = lienzo.unwrap_or(origen);
-    if ancho > destino.ancho_px() || alto > destino.alto_px() {
+    if lienzo.is_some_and(|d| ancho > d.ancho_px() || alto > d.alto_px()) {
         return Err(invalido("La imagen no cabe en el lienzo"));
     }
     let datos = image::DynamicImage::from_decoder(decodificador)
         .map_err(io::Error::other)?
         .into_rgba8();
+    Ok((origen, datos))
+}
+
+/// @brief Lee una punta de hasta 256 × 256. Una imagen opaca usa luminosidad invertida.
+pub fn importar_punta(ruta: &Path) -> io::Result<trazo_core::PuntaPincel> {
+    let maximo = trazo_core::RADIO_MAXIMO_PX;
+    let limite = Dimensiones::crear(maximo, maximo).map_err(io::Error::other)?;
+    let (d, datos) = decodificar_imagen(ruta, Some(limite), MAX_PUNTA_BYTES)?;
+    let tiene_alfa = datos.pixels().any(|p| p.0[3] < 255);
+    let mut alfa = Vec::new();
+    alfa.try_reserve_exact(medir(d)?)
+        .map_err(io::Error::other)?;
+    alfa.extend(datos.pixels().map(|p| {
+        let [r, g, b, a] = p.0.map(u16::from);
+        if tiene_alfa {
+            a as u8
+        } else {
+            (255 - ((54 * r + 183 * g + 19 * b + 128) >> 8)) as u8
+        }
+    }));
+    trazo_core::PuntaPincel::crear(d, alfa).map_err(io::Error::other)
+}
+
+/// @brief Importa PNG, JPEG o WebP por firma como capa RGBA8.
+/// @param lienzo Tamaño de destino opcional. Ancla la imagen arriba a la izquierda.
+pub fn importar_imagen(ruta: &Path, lienzo: Option<Dimensiones>) -> io::Result<Capa> {
+    let (origen, datos) = decodificar_imagen(ruta, lienzo, MAX_ENTRADA_BYTES)?;
+    let destino = lienzo.unwrap_or(origen);
     let mut capa = Capa::crear(destino);
     for (x, y, pixel) in datos.enumerate_pixels() {
         if pixel.0 != [0; 4] {

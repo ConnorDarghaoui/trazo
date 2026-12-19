@@ -46,17 +46,32 @@ fn main() -> Result<(), Error> {
     medir_regiones()?;
     let dimensiones = Dimensiones::crear(1920, 1080)?;
     let mut salida = vec![[0; 4]; 1920 * 1080];
-    for lado in [0, 128, 512] {
+    for (lado, estilo) in [
+        (0, "plano"),
+        (128, "plano"),
+        (512, "plano"),
+        (512, "capas"),
+        (512u32, "textura"),
+    ] {
         let mut capas = Vec::new();
         for i in 0..50 {
             let mut capa = Capa::crear(dimensiones);
+            let color = if estilo == "capas" {
+                [(i * 5) as u8, 120, 210, 128]
+            } else {
+                [50, 120, 210, 128]
+            };
             for y in 0..lado {
                 for x in 0..lado {
-                    capa.escribir_pixel(
-                        (x + i * 97) % 1920,
-                        (y + i * 53) % 1080,
-                        [50, 120, 210, 128],
-                    )?;
+                    let color = if estilo == "textura" {
+                        let n = (x + 512 * y + i * 262144)
+                            .wrapping_mul(2654435761u32)
+                            .to_le_bytes();
+                        [n[0], n[1], n[2], n[3]]
+                    } else {
+                        color
+                    };
+                    capa.escribir_pixel((x + i * 97) % 1920, (y + i * 53) % 1080, color)?;
                 }
             }
             capas.push(capa);
@@ -71,7 +86,7 @@ fn main() -> Result<(), Error> {
         }
         tiempos.sort_unstable();
         println!(
-            "50 capas, lado {lado}, p50/p95/p99 (µs) {}/{}/{}",
+            "50 capas, lado {lado}, {estilo}, p50/p95/p99 (µs) {}/{}/{}",
             tiempos[49], tiempos[94], tiempos[98]
         );
     }

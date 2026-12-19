@@ -117,3 +117,19 @@ fn conservar_bloque_sin_ahorro_y_rechazar_datos_invalidos() -> Result<(), Error>
     }
     Ok(())
 }
+
+#[test]
+fn conservar_literales_en_limites_de_racha() -> Result<(), Error> {
+    let mut original = vec![0; BYTES_BLOQUE];
+    let mut i = 0;
+    for largo in 1..=64 {
+        original[i..i + largo].fill(largo as u8);
+        i += largo;
+    }
+    original[BYTES_BLOQUE - 5..].copy_from_slice(&[9, 8, 7, 6, 5]);
+    let datos = Lz4.comprimir(&original)?.ok_or(Error::DatosInvalidos)?;
+    let mut copia = vec![0; BYTES_BLOQUE];
+    Lz4.descomprimir(&datos, &mut copia)?;
+    assert_eq!(copia, original);
+    Ok(())
+}

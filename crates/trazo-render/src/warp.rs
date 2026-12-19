@@ -22,7 +22,7 @@ impl MotorCpu {
         ny: usize,
         p: &[[f32; 2]],
         indice: &[((u32, u32), &[Pixel])],
-        [x, y]: [usize; 2],
+        [x, y]: [i32; 2],
         [ancho, alto]: [usize; 2],
         salida: &mut Vec<Pixel>,
     ) -> Result<(), Error> {
@@ -63,10 +63,10 @@ impl MotorCpu {
                     (p[k], p[k + 1], p[k + nx + 1], i, j, 1.),
                     (p[k + nx + 2], p[k + nx + 1], p[k + 1], i + 1, j + 1, -1.),
                 ] {
-                    let rango = |e: usize, inicio: usize, ancho: usize| {
-                        let min = a[e].min(b[e]).min(c[e]) as usize;
-                        let max = a[e].max(b[e]).max(c[e]).ceil() as usize;
-                        inicio.max(min)..(inicio + ancho).min(max)
+                    let rango = |e: usize, inicio: i32, ancho: usize| {
+                        let min = a[e].min(b[e]).min(c[e]) as i32;
+                        let max = a[e].max(b[e]).max(c[e]).ceil() as i32;
+                        inicio.max(min)..(inicio + ancho as i32).min(max)
                     };
                     let filas = rango(1, y, alto);
                     let cols = rango(0, x, ancho);
@@ -96,7 +96,7 @@ impl MotorCpu {
                     };
                     // El mismo centro de píxel debe dar el mismo resultado en cualquier recorte.
                     for fila in filas {
-                        let fila_base = (fila - y) * ancho;
+                        let fila_base = (fila - y) as usize * ancho;
                         let py = fila as f32 + 0.5 - a[1];
                         let px0 = 0.5 - a[0];
                         let r0 = (px0 * ac[1] - py * ac[0]) * inv_area;
@@ -109,8 +109,8 @@ impl MotorCpu {
                         if lo > hi {
                             continue;
                         }
-                        let c_ini = (lo.floor() as usize).max(cols.start);
-                        let c_fin = ((hi.ceil() as usize) + 1).min(cols.end);
+                        let c_ini = (lo.floor() as i32).max(cols.start);
+                        let c_fin = ((hi.ceil() as i32) + 1).min(cols.end);
                         for col in c_ini..c_fin {
                             let ap = restar([col as f32 + 0.5, fila as f32 + 0.5], a);
                             let r = cruz(ap, ac) / area;
@@ -128,14 +128,15 @@ impl MotorCpu {
                                     .ok()
                                     .map(|pos| indice[pos].1);
                             }
-                            salida[fila_base + (col - x)] = if let Some(bloque) = ultimo_bloque {
-                                let local = ((sy % LADO_BLOQUE_PX) * LADO_BLOQUE_PX
-                                    + (sx % LADO_BLOQUE_PX))
-                                    as usize;
-                                bloque[local]
-                            } else {
-                                [0; 4]
-                            };
+                            salida[fila_base + (col - x) as usize] =
+                                if let Some(bloque) = ultimo_bloque {
+                                    let local = ((sy % LADO_BLOQUE_PX) * LADO_BLOQUE_PX
+                                        + (sx % LADO_BLOQUE_PX))
+                                        as usize;
+                                    bloque[local]
+                                } else {
+                                    [0; 4]
+                                };
                         }
                     }
                 }
@@ -164,8 +165,23 @@ impl MotorCpu {
         {
             return Err(Error::DimensionInvalida);
         }
+        self.deformar_trasladada_en(capa, pose, [x as i32, y as i32], [ancho, alto], salida)
+    }
+
+    /// @brief Muestra una región en el espacio de la pose antes de trasladarla.
+    /// @param origen Región de consulta con signo. El centro de píxel no cambia.
+    pub(super) fn deformar_trasladada_en(
+        &self,
+        capa: &Capa,
+        pose: &Deformacion,
+        origen: [i32; 2],
+        tamano: [usize; 2],
+        salida: &mut Vec<Pixel>,
+    ) -> Result<(), Error> {
+        let d = capa.dimensiones();
+        let [ancho, alto] = tamano;
         if capa.contar_bloques() == 0 {
-            return self.deformar_con_indice(d, 1, 1, &[], &[], [x, y], [ancho, alto], salida);
+            return self.deformar_con_indice(d, 1, 1, &[], &[], origen, [ancho, alto], salida);
         }
         let mut indice: Vec<((u32, u32), &[Pixel])> = Vec::new();
         indice
@@ -174,7 +190,7 @@ impl MotorCpu {
         indice.extend(capa.bloques());
         indice.sort_unstable_by_key(|&(clave, _)| clave);
         let (nx, ny, p) = pose.rejilla();
-        self.deformar_con_indice(d, nx, ny, &p, &indice, [x, y], [ancho, alto], salida)
+        self.deformar_con_indice(d, nx, ny, &p, &indice, origen, [ancho, alto], salida)
     }
 
     /// @brief Evalúa una región con centros de píxel a media unidad.
@@ -223,7 +239,7 @@ impl MotorCpu {
                 ny,
                 &p,
                 &indice,
-                [0, y],
+                [0, y as i32],
                 [ancho, 64.min(alto - y)],
                 &mut franja,
             )?;

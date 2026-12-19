@@ -84,6 +84,7 @@ impl Traslado {
 pub struct Documento {
     pub(super) serie_capa: u32,
     secuencia: usize,
+    tiene_movimiento: std::sync::OnceLock<bool>,
     orden: Vec<usize>,
     canal: Canal,
     pub(super) marcas: Vec<Marca>,
@@ -202,6 +203,12 @@ impl Documento {
                     .deformacion
                     .as_ref()
                     .map_or(0, |pose| size_of_val(pose.cambios()));
+                if quitar[i] {
+                    bytes += capa
+                        .movimiento
+                        .as_ref()
+                        .map_or(0, super::Movimiento::memoria_bytes);
+                }
             }
             if bytes > limite {
                 return Err(Error::PresupuestoInsuficiente);
@@ -238,6 +245,7 @@ impl Documento {
         let oculta = !self.visible(pista);
         let mut nuevo = Self {
             secuencia: self.secuencia,
+            tiene_movimiento: std::sync::OnceLock::new(),
             serie_capa: self.serie_capa,
             orden: Vec::new(),
             marcas: Vec::new(),
@@ -719,6 +727,29 @@ impl Documento {
         self.marcas.iter().map(|m| m.pista).max().unwrap_or(0) + 1
     }
 
+    /// @brief Recorre las capas enlazadas en orden de montaje y de capa.
+    pub fn capas_en_movimiento(&self) -> impl Iterator<Item = (u8, &crate::EntradaCapa)> + '_ {
+        let tiene = *self.tiene_movimiento.get_or_init(|| {
+            self.canal
+                .fotogramas
+                .iter()
+                .any(|f| f.base.lista().iter().any(|c| c.movimiento.is_some()))
+        });
+        tiene
+            .then_some(self.orden.iter())
+            .into_iter()
+            .flatten()
+            .flat_map(|&i| {
+                let canal = self.marcas[i].pista;
+                self.canal.fotogramas[i]
+                    .base
+                    .lista()
+                    .iter()
+                    .filter(|c| c.movimiento.is_some())
+                    .map(move |c| (canal, c))
+            })
+    }
+
     /// @brief Duración de la pista en tiempos.
     pub fn duracion(&self, pista: u8) -> usize {
         self.marcas
@@ -726,6 +757,19 @@ impl Documento {
             .filter(|m| m.pista == pista)
             .map(|m| 1 + usize::from(m.espacio))
             .sum()
+    }
+
+    /// @brief Extremo de reproducción incluido el de las capas enlazadas.
+    pub fn duracion_reproduccion(&self) -> usize {
+        let mut canales = [0; MAX_PISTAS as usize];
+        for m in &self.marcas {
+            canales[usize::from(m.pista)] += 1 + usize::from(m.espacio);
+        }
+        let base = canales.into_iter().max().unwrap_or(1);
+        self.capas_en_movimiento()
+            .filter_map(|(_, capa)| capa.movimiento.as_ref())
+            .map(|m| usize::from(m.datos().1) + 1)
+            .fold(base, usize::max)
     }
 
     /// @brief Cuenta dibujos entre dos tiempos, excluidos extremos y huecos.
@@ -921,6 +965,7 @@ impl Documento {
         Self {
             serie_capa,
             secuencia: 0,
+            tiene_movimiento: std::sync::OnceLock::new(),
             orden: vec![0],
             marcas: vec![Marca::default()],
             canal: Canal {
@@ -966,13 +1011,18 @@ impl Documento {
     /// @param id Identificador del fotograma.
     /// @return Referencia mutable a la capa activa o `Error::FotogramaInexistente`.
     pub fn editar_capa(&mut self, id: IdFotograma) -> Result<&mut Capa, Error> {
-        Ok(self.editar_capas(id)?.editar())
+        let capas = self.editar_capas(id)?;
+        if capas.activa().bloqueada || capas.activa().movimiento.is_some() {
+            return Err(Error::CapaInvalida);
+        }
+        Ok(capas.editar())
     }
 
     /// @brief Obtiene acceso mutable a la pila de capas del fotograma.
     /// @param id Identificador del fotograma.
     /// @return Referencia mutable a `Capas` o `Error::FotogramaInexistente`.
     pub(super) fn editar_capas(&mut self, id: IdFotograma) -> Result<&mut Capas, Error> {
+        self.tiene_movimiento.take();
         self.canal
             .fotogramas
             .get_mut(id.0)
@@ -1027,6 +1077,9 @@ impl Documento {
         }
         let base = if let Some(activa) = activa {
             let mut copia = origen.clone();
+            for capa in &mut copia.lista {
+                capa.movimiento = None;
+            }
             copia.seleccionar(activa)?;
             copia
         } else {
@@ -1043,6 +1096,9 @@ impl Documento {
     }
 
     fn anexar_base(&mut self, nuevo: IdFotograma, base: Capas, marca: Marca) -> Result<(), Error> {
+        if base.lista().iter().any(|c| c.movimiento.is_some()) {
+            self.tiene_movimiento.take();
+        }
         self.orden.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         self.marcas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
         let fotogramas = &mut self.canal.fotogramas;

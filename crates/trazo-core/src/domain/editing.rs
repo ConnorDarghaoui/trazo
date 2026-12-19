@@ -186,6 +186,20 @@ impl Mascara {
             return Err(Error::DatosInvalidos);
         }
         let color = pixeles[indice(d, inicio)];
+        if limite.is_none_or(|m| m.bits.is_empty()) {
+            let (min, max) =
+                limite.map_or(((0, 0), (ancho - 1, alto - 1)), |m| (m.minimo, m.maximo));
+            let fila = |y| &pixeles[indice(d, (min.0, y))..=indice(d, (max.0, y))];
+            let semilla = fila(inicio.1);
+            let (izquierda, derecha) = semilla.split_at((inicio.0 - min.0) as usize);
+            if derecha.iter().all(|&p| p == color)
+                && izquierda.iter().rev().all(|&p| p == color)
+                && (min.1..inicio.1).rev().all(|y| fila(y) == semilla)
+                && (inicio.1 + 1..=max.1).all(|y| fila(y) == semilla)
+            {
+                return Self::seleccionar(d, &[min, max]);
+            }
+        }
         let mut mascara = Self::vacia(d)?;
         let mut pila = Vec::new();
         pila.try_reserve(1).map_err(|_| Error::SinMemoria)?;

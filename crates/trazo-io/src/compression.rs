@@ -61,6 +61,13 @@ impl Compresor for Lz4 {
                 continue;
             }
             let mut fin = i + 1;
+            let repeticion = [datos[i]; 16];
+            for tramo in datos[fin..datos.len() - 5].as_chunks::<16>().0 {
+                if *tramo != repeticion {
+                    break;
+                }
+                fin += 16;
+            }
             while fin < datos.len() - 5 && datos[fin] == datos[i] {
                 fin += 1;
             }

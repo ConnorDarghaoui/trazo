@@ -462,3 +462,99 @@ fn trasladar_en_recta_y_semicirculo_sin_deformar_la_capa() -> Result<(), Error> 
     assert!(p == pose(0.25, Trayectoria::Circular(180))?);
     Ok(())
 }
+
+#[test]
+fn cerrar_vuelta_sin_girar_la_capa() -> Result<(), Error> {
+    let d = Dimensiones::crear(128, 128)?;
+    let base = Deformacion::crear(
+        d,
+        TipoDeformacion::Malla {
+            columnas: 1,
+            filas: 1,
+            bicubica: false,
+        },
+    )?;
+    let curva = Interpolacion::Lineal;
+    let pose = |t| curva.pose_con_trayectoria(&base, &base, t, Trayectoria::Vuelta(12), None, None);
+    for (t, delta) in [
+        (0., [0, 0]),
+        (0.25, [12, 12]),
+        (0.5, [24, 0]),
+        (0.75, [12, -12]),
+        (1., [0, 0]),
+    ] {
+        assert_eq!(pose(t)?.cambios(), &[delta; 4]);
+    }
+    Ok(())
+}
+
+#[test]
+fn recorrer_cuadro_a_velocidad_constante_y_cerrar() -> Result<(), Error> {
+    use trazo_core::{Camino, Movimiento};
+    let m = Movimiento::crear(0, 12, Camino::Cuadro([-8, 4]), Interpolacion::Lineal)?;
+    for (t, esperado) in [
+        (0, [0, 0]),
+        (1, [-2, 0]),
+        (4, [-8, 0]),
+        (5, [-8, 2]),
+        (6, [-8, 4]),
+        (7, [-6, 4]),
+        (10, [0, 4]),
+        (11, [0, 2]),
+        (12, [0, 0]),
+    ] {
+        assert_eq!(m.desplazamiento(t), Some(esperado));
+    }
+    assert_eq!(m.desplazamiento(13), None);
+    assert!(Movimiento::crear(0, 12, Camino::Cuadro([0, 4]), Interpolacion::Lineal).is_err());
+    Ok(())
+}
+
+#[test]
+fn contrastar_camino_libre_con_busqueda_lineal() -> Result<(), Error> {
+    use trazo_core::{Camino, MAX_VERTICES_CAMINO, Movimiento, RutaLibre};
+    let puntos: Vec<_> = (0..MAX_VERTICES_CAMINO)
+        .map(|i| [i as i16 * 10, ((i * 13) % 41) as i16])
+        .collect();
+    let ruta = RutaLibre::crear(&puntos)?;
+    let m = Movimiento::crear(0, 1439, Camino::Libre(ruta), Interpolacion::Lineal)?;
+    let longitudes: Vec<_> = puntos
+        .windows(2)
+        .map(|p| {
+            let [a, b] = [p[0], p[1]];
+            f64::from(b[0] - a[0]).hypot(f64::from(b[1] - a[1]))
+        })
+        .collect();
+    let total: f64 = longitudes.iter().sum();
+    for t in 0..1440 {
+        let mut restante = total * f64::from(t) / 1439.;
+        let mut esperado = puntos[MAX_VERTICES_CAMINO - 1].map(i32::from);
+        for (par, &largo) in puntos.windows(2).zip(&longitudes) {
+            if restante <= largo {
+                esperado = std::array::from_fn(|i| {
+                    (f64::from(par[0][i]) + f64::from(par[1][i] - par[0][i]) * restante / largo)
+                        .round() as i32
+                });
+                break;
+            }
+            restante -= largo;
+        }
+        let actual = m.desplazamiento(t).ok_or(Error::DatosInvalidos)?;
+        assert!(
+            actual
+                .iter()
+                .zip(esperado)
+                .all(|(&a, b)| a.abs_diff(b) <= 1)
+        );
+    }
+    assert_eq!(m.desplazamiento(0), Some([0, 0]));
+    assert_eq!(
+        m.desplazamiento(1439),
+        puntos.last().map(|p| p.map(i32::from))
+    );
+    assert_eq!(m.desplazamiento(1440), None);
+    assert!(RutaLibre::crear(&[[1, 0], [3, 0]]).is_err());
+    assert!(RutaLibre::crear(&[[0, 0], [0, 0]]).is_err());
+    assert!(RutaLibre::crear(&[[0, 0]; MAX_VERTICES_CAMINO + 1]).is_err());
+    Ok(())
+}

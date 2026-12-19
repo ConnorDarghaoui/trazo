@@ -2,6 +2,7 @@
 //! @brief Entrada, pintura interactiva y vista previa del lienzo.
 
 mod editing;
+mod motion;
 mod timeline;
 mod tween;
 mod warp;
@@ -12,10 +13,10 @@ use egui::{
 };
 use trazo_core::{
     AccionCapa, Animacion, Capa, Capas, Dimensiones, Documento, Editor, Error, Exposicion,
-    IdCarpeta, IdFotograma, MAX_CAPAS, ModoMezcla, Muestra, Pixel, Trazo,
+    IdCarpeta, IdFotograma, MAX_CAPAS, ModoMezcla, Muestra, Pixel, PuntaPincel, Trazo,
 };
 use trazo_io::Lz4;
-use trazo_render::MotorCpu;
+use trazo_render::{MotorCpu, superponer_pixel};
 
 use editing::{Edicion, Util};
 
@@ -51,6 +52,27 @@ struct Region {
     abajo: usize,
 }
 
+#[derive(Clone, Copy)]
+struct PresionPincel {
+    tamano: bool,
+    opacidad: bool,
+    minimo_tamano: u8,
+    minimo_opacidad: u8,
+    intensidad: u8,
+}
+
+impl Default for PresionPincel {
+    fn default() -> Self {
+        Self {
+            tamano: true,
+            opacidad: false,
+            minimo_tamano: 0,
+            minimo_opacidad: 0,
+            intensidad: 100,
+        }
+    }
+}
+
 /// @brief Estado transitorio de un trazo en curso antes de confirmarlo en el historial.
 struct Gesto {
     origen: Origen,
@@ -58,6 +80,9 @@ struct Gesto {
     inicio: (u32, u32),
     color: Pixel,
     radio: u16,
+    ajustes_presion: PresionPincel,
+    cobertura: Vec<u8>,
+    ultimo_sello: Option<(u32, u32, u32, u8)>,
     region: Option<Region>,
     presion: f32,
     respuesta: f32,
@@ -76,10 +101,14 @@ pub(crate) struct Pintura {
     textura: TextureHandle,
     gesto: Option<Gesto>,
     malla: warp::Controles,
+    movimiento: motion::Controles,
     interpolacion: tween::Ajustes,
     pendiente: Option<Region>,
     color: [u8; 3],
     radio: u16,
+    punta: Option<PuntaPincel>,
+    repetir_punta: bool,
+    ajustes_presion: PresionPincel,
     modo: Presion,
     estabilizador: u8,
     curva_presion: [u8; 4],
@@ -164,16 +193,26 @@ impl Pintura {
             textura: contexto.load_texture("paint", imagen, TextureOptions::NEAREST),
             gesto: None,
             malla: warp::Controles::default(),
+            movimiento: motion::Controles::default(),
             interpolacion: tween::Ajustes::default(),
             pendiente: None,
             color: [28, 35, 54],
             radio: 6,
+            punta: None,
+            repetir_punta: false,
+            ajustes_presion: PresionPincel::default(),
             modo: Presion::Dispositivo,
             estabilizador: 0,
             curva_presion: CURVA_PREDETERMINADA,
             edicion: Edicion::default(),
             aviso: None,
         })
+    }
+
+    /// @brief Selecciona una punta para los trazos siguientes.
+    pub(super) fn cargar_punta(&mut self, punta: PuntaPincel) {
+        self.punta = Some(punta);
+        self.repetir_punta = false;
     }
 
     /// @brief Inserta una capa raster y actualiza el lienzo.
@@ -231,6 +270,7 @@ impl Pintura {
         self.gesto = None;
         self.edicion = Edicion::default();
         self.malla = warp::Controles::default();
+        self.movimiento = motion::Controles::default();
         self.interpolacion = tween::Ajustes::default();
         self.aviso = None;
         self.invalidar();
@@ -355,29 +395,108 @@ impl Pintura {
 
     fn sellar(&mut self, punto: Option<(u32, u32)>, fuerza: f32) -> Result<(), Error> {
         let gesto = self.gesto.as_mut().ok_or(Error::DatosInvalidos)?;
-        if let Some((x, y)) = punto {
-            let radio_px = (fuerza * f32::from(gesto.radio)).ceil() as u32;
-            gesto
-                .trazo
-                .agregar(Muestra { x, y, radio_px }, |fila, a, b| {
-                    let inicio = fila * TAMANO[0];
-                    let tramo = &mut self.previa[inicio + a..=inicio + b];
-                    if let Some(m) = &self.edicion.mascara {
-                        for (i, pixel) in tramo.iter_mut().enumerate() {
-                            if m.contiene(((a + i) as u32, fila as u32)) {
-                                *pixel = gesto.color;
-                            }
-                        }
-                    } else {
-                        tramo.fill(gesto.color);
-                    }
-                    incluir(&mut gesto.region, fila, a, b);
-                    incluir(&mut self.pendiente, fila, a, b);
-                })?;
-        } else {
+        let Some((x, y)) = punto.filter(|_| fuerza > 0.) else {
             gesto.trazo.interrumpir();
+            gesto.ultimo_sello = None;
+            return Ok(());
+        };
+        let ajustes = gesto.ajustes_presion;
+        let factor = |activo, minimo| {
+            if activo {
+                let minimo = f32::from(minimo) / 100.;
+                minimo + (1. - minimo) * fuerza
+            } else {
+                1.
+            }
+        };
+        let radio_px =
+            (factor(ajustes.tamano, ajustes.minimo_tamano) * f32::from(gesto.radio)).ceil() as u32;
+        let alfa = (factor(ajustes.opacidad, ajustes.minimo_opacidad) * 255.).round() as u8;
+        let original = self.editor.documento().obtener_capa(self.actual)?;
+        let usa_cobertura = !gesto.cobertura.is_empty();
+        let punta = &self.punta;
+        let repetir = self.repetir_punta;
+        let sello = (x, y, radio_px, alfa);
+        if usa_cobertura && gesto.ultimo_sello == Some(sello) {
+            return Ok(());
         }
-        Ok(())
+        gesto.ultimo_sello = Some(sello);
+        let mut resultado = Ok(());
+        gesto.trazo.agregar_tramos(
+            Muestra { x, y, radio_px },
+            punta.is_some() && !repetir,
+            |sello, fila, a, b| {
+                let inicio = fila * TAMANO[0];
+                let tramo = &mut self.previa[inicio + a..=inicio + b];
+                if !usa_cobertura && self.edicion.mascara.is_none() {
+                    tramo.fill(gesto.color);
+                } else {
+                    for (i, pixel) in tramo.iter_mut().enumerate() {
+                        let x = a + i;
+                        let punto = (x as u32, fila as u32);
+                        if self
+                            .edicion
+                            .mascara
+                            .as_ref()
+                            .is_some_and(|m| !m.contiene(punto))
+                        {
+                            continue;
+                        }
+                        if !usa_cobertura {
+                            *pixel = gesto.color;
+                            continue;
+                        }
+                        let alfa = punta.as_ref().map_or(alfa, |punta| {
+                            ((u16::from(alfa)
+                                * u16::from(if repetir {
+                                    punta.patron(x, fila)
+                                } else {
+                                    punta.alfa(sello, x, fila)
+                                })
+                                + 127)
+                                / 255) as u8
+                        });
+                        if alfa == 0 {
+                            continue;
+                        }
+                        let cobertura = &mut gesto.cobertura[inicio + x];
+                        let acumulada = 255
+                            - ((u16::from(255 - *cobertura) * u16::from(255 - alfa) + 127) / 255)
+                                as u8;
+                        if acumulada == *cobertura {
+                            continue;
+                        }
+                        *cobertura = acumulada;
+                        let efectivo = ((u16::from(acumulada) * u16::from(ajustes.intensidad) + 50)
+                            / 100) as u8;
+                        let base = match original.leer_pixel(punto.0, punto.1) {
+                            Ok(base) => base,
+                            Err(error) => {
+                                resultado = Err(error);
+                                return;
+                            }
+                        };
+                        if gesto.color[3] == 0 {
+                            let alfa = ((u16::from(base[3]) * u16::from(255 - efectivo) + 127)
+                                / 255) as u8;
+                            *pixel = if alfa == 0 {
+                                [0; 4]
+                            } else {
+                                [base[0], base[1], base[2], alfa]
+                            };
+                        } else {
+                            *pixel = superponer_pixel(
+                                base,
+                                [gesto.color[0], gesto.color[1], gesto.color[2], efectivo],
+                            );
+                        }
+                    }
+                }
+                incluir(&mut gesto.region, fila, a, b);
+                incluir(&mut self.pendiente, fila, a, b);
+            },
+        )?;
+        resultado
     }
 
     /// @brief Recorre cada segmento por longitud de arco con la curva de presión por tramos.
@@ -395,6 +514,8 @@ impl Pintura {
             return Ok(());
         }
         gesto.trazo.interrumpir();
+        gesto.ultimo_sello = None;
+        gesto.cobertura.fill(0);
         self.pendiente = gesto.region;
         self.previa.fill([0; 4]);
         self.editor
@@ -463,13 +584,25 @@ impl Pintura {
             && self.gesto.is_none()
             && let Some(inicio) = punto
         {
-            if !self.capas()?.activa().visible
+            if self.capas()?.activa().movimiento.is_some()
+                || self.capas()?.activa().bloqueada
+                || !self.capas()?.activa().visible
                 || !self
                     .capas()?
                     .activa()
                     .activa_en_fotograma(self.tiempo.posicion as u32)
             {
                 return Err(Error::CapaInvalida);
+            }
+            let ajustes_presion = self.ajustes_presion;
+            let mut cobertura = Vec::new();
+            if self.punta.is_some() || ajustes_presion.opacidad || ajustes_presion.intensidad < 100
+            {
+                let total = TAMANO[0] * TAMANO[1];
+                cobertura
+                    .try_reserve_exact(total)
+                    .map_err(|_| Error::SinMemoria)?;
+                cobertura.resize(total, 0);
             }
             self.previa = self.raster_activo()?;
             let [r, g, b] = self.color;
@@ -483,6 +616,9 @@ impl Pintura {
                     [r, g, b, 255]
                 },
                 radio: self.radio,
+                ajustes_presion,
+                cobertura,
+                ultimo_sello: None,
                 region: None,
                 presion: 1.,
                 respuesta: (1. - (f32::from(self.estabilizador) / 100.).powf(0.62) * 0.94)
@@ -653,6 +789,11 @@ impl Pintura {
     fn instante_vacio(&self) -> bool {
         let doc = self.editor.documento();
         let t = self.tiempo.posicion;
+        if doc.capas_en_movimiento().any(|(canal, c)| {
+            doc.visible(canal) && c.activa_en_fotograma(t as u32) && c.pixeles.contar_bloques() != 0
+        }) {
+            return false;
+        }
         (0..doc.pistas()).filter(|&p| doc.visible(p)).all(|p| {
             doc.en_tiempo(p, t)
                 .and_then(|id| doc.capas(id).ok())
@@ -755,6 +896,15 @@ impl Pintura {
                 (
                     if activa.visible { "Ocultar" } else { "Mostrar" },
                     AccionCapa::AlternarVisibilidad,
+                    true,
+                ),
+                (
+                    if activa.bloqueada {
+                        "Desbloquear"
+                    } else {
+                        "Bloquear"
+                    },
+                    AccionCapa::AlternarBloqueo,
                     true,
                 ),
             ] {
@@ -893,6 +1043,16 @@ impl Pintura {
                 } else {
                     iconos::regular::EYE_SLASH
                 };
+                let bloqueo = if entrada.bloqueada {
+                    " · Bloqueada"
+                } else {
+                    ""
+                };
+                let enlace = if entrada.movimiento.is_some() {
+                    " · Enlazada"
+                } else {
+                    ""
+                };
                 let modo = if entrada.modo == ModoMezcla::Normal {
                     String::new()
                 } else {
@@ -905,7 +1065,10 @@ impl Pintura {
                 if ui
                     .selectable_label(
                         entrada.id == activa.id,
-                        format!("{sangria}{recorte}{ojo} Capa {}{modo}{exp}", entrada.id.0),
+                        format!(
+                            "{sangria}{recorte}{ojo} Capa {}{modo}{exp}{bloqueo}{enlace}",
+                            entrada.id.0
+                        ),
                     )
                     .clicked()
                 {
@@ -986,6 +1149,21 @@ impl Pintura {
         } else {
             "Pincel"
         });
+        if self.punta.is_some() {
+            let habilitado = !self.en_trazo();
+            ui.add_enabled_ui(habilitado, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Punta importada");
+                    ui.checkbox(&mut self.repetir_punta, "Patrón fijo");
+                    if ui
+                        .add_enabled(!self.en_trazo(), egui::Button::new("Volver a circular"))
+                        .clicked()
+                    {
+                        self.punta = None;
+                    }
+                })
+            });
+        }
         ui.add(egui::Slider::new(&mut self.radio, 1..=128).text("Radio (px)"));
         ui.add(
             egui::Slider::new(&mut self.estabilizador, 0..=100)
@@ -1000,6 +1178,30 @@ impl Pintura {
                 .on_hover_text("Ignora la presión del dispositivo");
             ui.selectable_value(&mut self.modo, Presion::Simulada, "Simulada")
                 .on_hover_text("Afina los extremos al soltar");
+        });
+        ui.collapsing("Tamaño y opacidad", |ui| {
+            let a = &mut self.ajustes_presion;
+            ui.checkbox(&mut a.tamano, "Tamaño por presión");
+            if a.tamano {
+                ui.add(
+                    egui::Slider::new(&mut a.minimo_tamano, 0..=100)
+                        .text("Tamaño mínimo")
+                        .suffix(" %"),
+                );
+            }
+            ui.add(
+                egui::Slider::new(&mut a.intensidad, 0..=100)
+                    .text("Opacidad")
+                    .suffix(" %"),
+            );
+            ui.checkbox(&mut a.opacidad, "Opacidad por presión");
+            if a.opacidad {
+                ui.add(
+                    egui::Slider::new(&mut a.minimo_opacidad, 0..=100)
+                        .text("Opacidad mínima")
+                        .suffix(" %"),
+                );
+            }
         });
         if self.modo == Presion::Simulada {
             ui.collapsing("Curva de presión", |ui| {
@@ -1041,7 +1243,9 @@ impl Pintura {
     /// @param uv Coordenadas de textura normalizadas.
     /// @param activo `true` cuando el lienzo puede recibir entrada.
     pub(crate) fn mostrar(&mut self, ui: &egui::Ui, area: Rect, uv: Rect, activo: bool) {
+        let guia = self.movimiento.mostrar(ui, area, activo);
         if activo
+            && !guia
             && ui.ctx().current_pass_index() == 0
             && !egui::Popup::is_any_open(ui.ctx())
             && (!ui.ctx().text_edit_focused() || self.en_trazo())
@@ -1055,6 +1259,7 @@ impl Pintura {
             ui.painter()
                 .image(self.textura.id(), area, uv, egui::Color32::WHITE);
         }
+        self.movimiento.dibujar(ui, area);
         if self.pose().is_some() {
             self.dibujar_malla(ui, area);
         } else {
@@ -1409,6 +1614,60 @@ mod pruebas {
         let centro = 10 * TAMANO[0] + 45;
         assert_eq!(pintura.raster_activo()?[centro + 2][3], 255);
         assert_eq!(pintura.raster_activo()?[centro + 3][3], 0);
+        Ok(())
+    }
+    #[test]
+    fn aplicar_opacidad_del_trazo_una_vez_y_rehacer() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        p.ajustes_presion.tamano = false;
+        p.ajustes_presion.opacidad = true;
+        p.ajustes_presion.intensidad = 50;
+        let contacto = |phase, force| Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase,
+            pos: pos2(100., 40.),
+            force,
+        };
+        p.eventos(
+            area(),
+            &[
+                contacto(TouchPhase::Start, Some(0.5)),
+                contacto(TouchPhase::End, None),
+            ],
+        )?;
+        let centro = 10 * TAMANO[0] + 45;
+        assert_eq!(p.raster_activo()?[centro + 5][3], 64);
+        p.historial(false);
+        assert_eq!(p.raster_activo()?[centro][3], 0);
+        p.historial(true);
+        assert_eq!(p.raster_activo()?[centro][3], 64);
+        Ok(())
+    }
+    #[test]
+    fn pintar_con_punta_asimetrica_y_deshacer() -> Result<(), Error> {
+        let mut p = Pintura::crear(&egui::Context::default())?;
+        p.radio = 2;
+        p.cargar_punta(trazo_core::PuntaPincel::crear(
+            trazo_core::Dimensiones::crear(3, 1)?,
+            vec![255, 128, 0],
+        )?);
+        p.eventos(area(), &[boton(100., true), boton(100., false)])?;
+        let centro = 10 * TAMANO[0] + 45;
+        let pixeles = p.raster_activo()?;
+        assert_eq!(
+            [
+                pixeles[centro - 1][3],
+                pixeles[centro][3],
+                pixeles[centro + 1][3]
+            ],
+            [255, 128, 0]
+        );
+        assert_eq!(pixeles[centro - TAMANO[0]][3], 0);
+        p.historial(false);
+        assert_eq!(p.raster_activo()?[centro][3], 0);
+        p.historial(true);
+        assert_eq!(p.raster_activo()?[centro][3], 128);
         Ok(())
     }
 }

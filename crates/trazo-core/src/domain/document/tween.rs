@@ -32,6 +32,8 @@ pub enum Trayectoria {
     Lineal,
     /// @brief Arco circular del centro geométrico, con ángulo firmado en grados.
     Circular(i16),
+    /// @brief Vuelta completa alrededor de un centro a un radio firmado del origen.
+    Vuelta(i16),
     /// @brief Rotación rígida global por Procrustes 2D más deformación residual.
     Giro,
     /// @brief Spline Catmull-Rom centrípeto (alfa = 0.5) usando poses vecinas.
@@ -188,17 +190,29 @@ impl Interpolacion {
         if matches!(trayectoria, Trayectoria::Circular(grados) if !(-270..=270).contains(&grados)) {
             return Err(Error::DatosInvalidos);
         }
+        if matches!(trayectoria, Trayectoria::Vuelta(radio) if radio == 0 || radio.unsigned_abs() > 4096 || a != b)
+        {
+            return Err(Error::DatosInvalidos);
+        }
         if s == 0. || s == 1. {
             return Ok(if s == 0. { a } else { b }.clone());
         }
         let n = a.cambios().len();
         let mut valores = Vec::with_capacity(n);
         match trayectoria {
-            Trayectoria::Lineal | Trayectoria::Circular(_) => {
-                let correccion = if let Trayectoria::Circular(grados) = trayectoria {
-                    correccion_circular(centroide(a), centroide(b), s, grados)
-                } else {
-                    [0.; 2]
+            Trayectoria::Lineal | Trayectoria::Circular(_) | Trayectoria::Vuelta(_) => {
+                let correccion = match trayectoria {
+                    Trayectoria::Circular(grados) => {
+                        correccion_circular(centroide(a), centroide(b), s, grados)
+                    }
+                    Trayectoria::Vuelta(radio) => {
+                        let (seno, coseno) = (s * std::f64::consts::TAU).sin_cos();
+                        [
+                            f64::from(radio.unsigned_abs()) * (1. - coseno),
+                            f64::from(radio) * seno,
+                        ]
+                    }
+                    _ => [0.; 2],
                 };
                 for (p, q) in a.cambios().iter().zip(b.cambios()) {
                     let [x, y] = std::array::from_fn(|i| {
@@ -391,7 +405,7 @@ impl Lote {
                 .lista()
                 .iter()
                 .enumerate()
-                .find(|(_, c)| c.id == id && c.visible)
+                .find(|(_, c)| c.id == id && c.visible && !c.bloqueada && c.movimiento.is_none())
                 .ok_or(Error::PosesIncompatibles)
         };
         let extremo = |i| {
@@ -493,6 +507,9 @@ impl Lote {
                 .is_some_and(|m| m.unir);
             for (k, c) in self.cambios.iter().enumerate() {
                 let mut base = fotos[c.indice].base.clone();
+                for capa in &mut base.lista {
+                    capa.movimiento = None;
+                }
                 base.lista[c.capa].deformacion = Some(c.despues.clone());
                 doc.orden.push(fotos.len());
                 fotos.push(Fotograma {

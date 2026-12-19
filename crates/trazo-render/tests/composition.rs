@@ -141,6 +141,10 @@ fn aplicar_modos_de_mezcla_y_mascara_de_recorte() -> Result<(), Error> {
         (ModoMezcla::Aclarar, [200, 200, 100, 255]),
         (ModoMezcla::Diferencia, [72, 100, 50, 255]),
         (ModoMezcla::Exclusion, [127, 143, 111, 255]),
+        (ModoMezcla::Sobreexponer, [255, 255, 82, 255]),
+        (ModoMezcla::Subexponer, [145, 57, 0, 255]),
+        (ModoMezcla::LuzFuerte, [200, 188, 39, 255]),
+        (ModoMezcla::LuzSuave, [200, 134, 41, 255]),
     ];
     for (modo, esperado) in casos {
         let mut superior = EntradaCapa::nueva(IdCapa(2), Capa::crear(dimensiones));
@@ -292,5 +296,87 @@ fn distinguir_pasado_y_futuro_sin_contaminar_la_exportacion() -> Result<(), Erro
         )?[2],
         [255, 160, 80, 42]
     );
+    Ok(())
+}
+
+#[test]
+fn exponer_camino_en_huecos_y_recortar_traslacion() -> Result<(), Error> {
+    use trazo_core::{
+        AccionCapa, Camino, Documento, Editor, Interpolacion, Movimiento, SinCompresion,
+    };
+    let d = Dimensiones::crear(129, 40)?;
+    let mut e = Editor::crear(Documento::crear(d), SinCompresion, 1024 * 1024);
+    let id = e.documento().primero();
+    let tinta = [25, 80, 130, 255];
+    e.trazar(id, [(0, 32, tinta), (128, 32, tinta)])?;
+    assert_eq!(e.documento().duracion_reproduccion(), 1);
+    e.cambiar_capa(
+        id,
+        AccionCapa::Enlazar(Some(Movimiento::crear(
+            0,
+            4,
+            Camino::Recta([-4, 0]),
+            Interpolacion::Lineal,
+        )?)),
+    )?;
+    assert_eq!(e.documento().duracion_reproduccion(), 5);
+    assert_eq!(e.documento().contar_fotogramas(), 1);
+    let componer = |e: &Editor<SinCompresion>, t| {
+        MotorCpu.componer_pistas(e.documento(), t, None, [0, 0], [129, 40])
+    };
+    let inicial = componer(&e, 0)?;
+    assert_eq!(inicial.iter().filter(|&&p| p == tinta).count(), 2);
+    let medio = componer(&e, 2)?;
+    assert_eq!(medio[32 * 129 + 126], tinta);
+    assert_eq!(medio.iter().filter(|&&p| p == tinta).count(), 1);
+    assert!(componer(&e, 5)?.iter().all(|&p| p == [0; 4]));
+    assert!(e.deshacer()?);
+    assert_eq!(e.documento().duracion_reproduccion(), 1);
+    assert!(componer(&e, 2)?.iter().all(|&p| p == [0; 4]));
+    assert!(e.rehacer()?);
+    assert_eq!(componer(&e, 2)?, medio);
+    Ok(())
+}
+
+#[test]
+fn recuperar_malla_trasladada_desde_fuera_del_lienzo() -> Result<(), Error> {
+    use trazo_core::{
+        AccionCapa, Camino, Deformacion, Documento, Editor, Interpolacion, Movimiento,
+        SinCompresion, TipoDeformacion,
+    };
+    let d = Dimensiones::crear(129, 40)?;
+    let mut e = Editor::crear(Documento::crear(d), SinCompresion, 1024 * 1024);
+    let id = e.documento().primero();
+    let tinta = [25, 80, 130, 255];
+    e.trazar(id, [(0, 32, tinta), (128, 32, tinta)])?;
+    let pose = Deformacion::crear(
+        d,
+        TipoDeformacion::Malla {
+            columnas: 1,
+            filas: 1,
+            bicubica: false,
+        },
+    )?
+    .mover(&[0, 1, 2, 3], [-20, 0])?;
+    e.cambiar_capa(id, AccionCapa::Deformar(Some(pose.clone())))?;
+    let camino = Movimiento::crear(0, 4, Camino::Recta([30, 0]), Interpolacion::Lineal)?;
+    e.cambiar_capa(id, AccionCapa::Enlazar(Some(camino)))?;
+    let componer = |t| MotorCpu.componer_pistas(e.documento(), t, None, [0, 0], [129, 40]);
+    let fin = componer(4)?;
+    assert_eq!(fin[32 * 129 + 10], tinta);
+    assert_eq!(fin.iter().filter(|&&p| p == tinta).count(), 1);
+    let inicio = componer(0)?;
+    assert_eq!(inicio[32 * 129 + 108], tinta);
+    assert_eq!(inicio.iter().filter(|&&p| p == tinta).count(), 1);
+    for (x, y, w, h) in [(9, 31, 4, 3), (0, 0, 32, 40)] {
+        let region = MotorCpu.componer_pistas(e.documento(), 4, None, [x, y], [w, h])?;
+        for i in 0..h {
+            assert_eq!(
+                &region[i * w..(i + 1) * w],
+                &fin[(y + i) * 129 + x..(y + i) * 129 + x + w]
+            );
+        }
+    }
+    assert!(e.documento().capas(id)?.activa().deformacion.as_ref() == Some(&pose));
     Ok(())
 }

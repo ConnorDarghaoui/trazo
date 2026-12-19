@@ -11,6 +11,7 @@ use crate::icons::iconos::regular;
 pub(super) struct Arrastre {
     origen: Origen,
     inicio: Pos2,
+    delta: [i16; 2],
     previa: Deformacion,
 }
 
@@ -57,6 +58,12 @@ impl Pintura {
 
     pub(super) fn usar_malla_gpu(&self) -> bool {
         self.pose().is_some()
+            && self
+                .editor
+                .documento()
+                .capas_en_movimiento()
+                .next()
+                .is_none()
             && !self.tiempo.vacio
             && self.editor.documento().visible(0)
             && !self.tiempo.cebolla
@@ -88,6 +95,10 @@ impl Pintura {
         let Ok(capas) = self.capas() else { return };
         let activa = capas.activa();
         let pose = activa.deformacion.clone();
+        if activa.movimiento.is_some() {
+            ui.small("Quita el enlace para editar los nodos o rasterizar la pose.");
+            return;
+        }
         let habilitada = self.editable()
             && !self.en_trazo()
             && activa.visible
@@ -202,7 +213,9 @@ impl Pintura {
         }
         if fase == TouchPhase::Start && !self.en_trazo() {
             let a = self.capas()?.activa();
-            if !a.visible
+            if a.bloqueada
+                || a.movimiento.is_some()
+                || !a.visible
                 || !a.activa_en_fotograma(self.tiempo.posicion as u32)
                 || !area.contains(pos)
             {
@@ -211,8 +224,8 @@ impl Pintura {
             let cercano = pose
                 .nodos()
                 .enumerate()
-                .map(|(i, p)| (i, pantalla(area, p).distance(pos)))
-                .filter(|(_, d)| *d <= 10.)
+                .map(|(i, p)| (i, pantalla(area, p).distance_sq(pos)))
+                .filter(|(_, d)| *d <= 100.)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let seleccion = &mut self.malla.seleccion;
             let Some((indice, _)) = cercano else {
@@ -228,6 +241,7 @@ impl Pintura {
             self.malla.arrastre = Some(Arrastre {
                 origen,
                 inicio: pos,
+                delta: [0; 2],
                 previa: pose,
             });
             return Ok(());
@@ -241,7 +255,11 @@ impl Pintura {
             return Ok(());
         }
         let delta = ((pos - a.inicio) / escala(area)).round();
-        let nueva = pose.mover(&self.malla.seleccion, [delta.x as i16, delta.y as i16])?;
+        let delta = [delta.x as i16, delta.y as i16];
+        if fase != TouchPhase::End && delta == a.delta {
+            return Ok(());
+        }
+        let nueva = pose.mover(&self.malla.seleccion, delta)?;
         if nueva
             .nodos()
             .enumerate()
@@ -260,12 +278,14 @@ impl Pintura {
             self.restaurar()?;
             self.malla.seleccion = seleccion;
         } else {
-            a.previa = nueva.clone();
             if !gpu {
                 let capa = self.editor.documento().capas(self.actual)?.activa();
                 MotorCpu.deformar_en(&capa.pixeles, &nueva, [0, 0], TAMANO, &mut self.previa)?;
                 self.invalidar();
             }
+            let a = self.malla.arrastre.as_mut().ok_or(Error::DatosInvalidos)?;
+            a.previa = nueva;
+            a.delta = delta;
         }
         Ok(())
     }
@@ -338,7 +358,9 @@ impl Pintura {
         let Some(pose) = self.pose() else { return };
         if (!self.editable() && !self.usar_malla_gpu())
             || !self.capas().is_ok_and(|c| {
-                c.activa().visible && c.activa().activa_en_fotograma(self.tiempo.posicion as u32)
+                c.activa().movimiento.is_none()
+                    && c.activa().visible
+                    && c.activa().activa_en_fotograma(self.tiempo.posicion as u32)
             })
         {
             return;
@@ -383,6 +405,11 @@ mod pruebas {
         assert!(!p.usar_malla_gpu());
         paso(&mut p, TouchPhase::Start, 256., 160.)?;
         paso(&mut p, TouchPhase::Move, 256., 170.)?;
+        assert!(p.pendiente.take().is_some());
+        for i in 0..100 {
+            paso(&mut p, TouchPhase::Move, 256. + i as f32 / 500., 170.)?;
+            assert!(p.pendiente.is_none());
+        }
         paso(&mut p, TouchPhase::End, 256., 170.)?;
         assert_ne!(p.pose(), Some(&base));
         p.historial(false);

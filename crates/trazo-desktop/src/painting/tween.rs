@@ -139,7 +139,10 @@ fn dibujar_trayectorias(
         Option<&Deformacion>,
     ),
 ) {
-    let pasos = if matches!(trayectoria, Trayectoria::Circular(_)) {
+    let pasos = if matches!(
+        trayectoria,
+        Trayectoria::Circular(_) | Trayectoria::Vuelta(_)
+    ) {
         PASOS_TRAYECTORIA * 2
     } else {
         PASOS_TRAYECTORIA
@@ -371,6 +374,24 @@ impl Pintura {
                 a.trayectoria = Trayectoria::Circular(90);
             }
         });
+        if ui
+            .selectable_label(
+                matches!(a.trayectoria, Trayectoria::Vuelta(_)),
+                "Vuelta completa",
+            )
+            .clicked()
+        {
+            a.trayectoria = Trayectoria::Vuelta(32);
+        }
+        if let Trayectoria::Vuelta(radio) = &mut a.trayectoria {
+            ui.add(
+                egui::DragValue::new(radio)
+                    .range(-4096..=4096)
+                    .prefix("Radio ")
+                    .suffix(" px"),
+            );
+            ui.small("Duplica la misma pose para cerrar el círculo. El signo invierte el sentido.");
+        }
         if let Trayectoria::Circular(grados) = &mut a.trayectoria {
             ui.add(egui::Slider::new(grados, -270..=270).text("Ángulo del arco °"))
                 .on_hover_text("Cambia el signo para invertir el lado. Cero produce una recta.");

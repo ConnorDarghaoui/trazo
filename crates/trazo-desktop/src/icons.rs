@@ -59,17 +59,33 @@ mod pruebas {
         let mut salida = contexto.run_ui(egui::RawInput::default(), |ui| {
             ui.ctx().fonts_mut(|fuentes| {
                 let fuente = egui::FontId::proportional(16.);
-                for rotulo in [
-                    "ÁÉÍÓÚÜÑ áéíóúüñ ¿¡",
-                    "Procesando…",
-                    "Tramo: F1 F3",
-                    "- 90° · Máscara 16 KiB",
-                ] {
-                    for caracter in rotulo.chars().filter(|c| !c.is_whitespace()) {
-                        assert!(
-                            fuentes.has_glyphs(&fuente, caracter.encode_utf8(&mut [0; 4])),
-                            "{caracter:?} en {rotulo:?}"
-                        );
+                let fuentes_interfaz = [
+                    include_str!("bootstrap.rs"),
+                    include_str!("main.rs"),
+                    include_str!("media.rs"),
+                    include_str!("painting/editing.rs"),
+                    include_str!("painting/motion.rs"),
+                    include_str!("painting/timeline.rs"),
+                    include_str!("painting/tween.rs"),
+                    include_str!("painting/warp.rs"),
+                    include_str!("painting.rs"),
+                    include_str!("projects.rs"),
+                    include_str!("window.rs"),
+                    include_str!("../../trazo-core/src/domain/layers.rs"),
+                    include_str!("../../trazo-core/src/domain.rs"),
+                    include_str!("../../trazo-io/src/media.rs"),
+                ];
+                for texto in fuentes_interfaz {
+                    for linea in texto.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                        for caracter in linea
+                            .chars()
+                            .filter(|c| !c.is_ascii() && !c.is_whitespace())
+                        {
+                            assert!(
+                                fuentes.has_glyphs(&fuente, caracter.encode_utf8(&mut [0; 4])),
+                                "{caracter:?} en {linea}"
+                            );
+                        }
                     }
                 }
                 for &icono in GLIFOS {

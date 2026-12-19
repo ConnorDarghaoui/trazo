@@ -22,10 +22,7 @@ pub(crate) fn exportar_animacion(
             .iter()
             .any(|f| e.eq_ignore_ascii_case(f))
     });
-    let duracion = (0..documento.pistas())
-        .map(|p| documento.duracion(p))
-        .max()
-        .unwrap_or(1);
+    let duracion = documento.duracion_reproduccion();
     if !secuencia && actual >= duracion {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

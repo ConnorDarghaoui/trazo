@@ -404,7 +404,9 @@ impl<C: Compresor> Editor<C> {
         muestras: impl IntoIterator<Item = (u32, u32, Pixel)>,
     ) -> Result<bool, Error> {
         let activa = self.documento.capas(id)?.activa();
-        if activa.deformacion.is_some()
+        if activa.bloqueada
+            || activa.movimiento.is_some()
+            || activa.deformacion.is_some()
             || !activa.visible
             || !self
                 .documento

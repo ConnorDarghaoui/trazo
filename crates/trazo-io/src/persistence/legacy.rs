@@ -84,6 +84,7 @@ fn dibujo(f: &Value, d: Dimensiones, restantes: &mut u64) -> io::Result<Capas> {
             .ok_or_else(invalido)?;
         let mut capa = EntradaCapa::nueva(IdCapa(i as u32 + 1), imagen(&l["png"], d)?);
         capa.visible = l["visible"].as_bool().ok_or_else(invalido)?;
+        capa.bloqueada = l["locked"].as_bool().unwrap_or(false);
         capa.recortar = l["clip"].as_bool().ok_or_else(invalido)?;
         let opacidad = l["opacity"]
             .as_f64()
@@ -99,6 +100,10 @@ fn dibujo(f: &Value, d: Dimensiones, restantes: &mut u64) -> io::Result<Capas> {
             Some("lighten") => ModoMezcla::Aclarar,
             Some("difference") => ModoMezcla::Diferencia,
             Some("exclusion") => ModoMezcla::Exclusion,
+            Some("color-dodge") => ModoMezcla::Sobreexponer,
+            Some("color-burn") => ModoMezcla::Subexponer,
+            Some("hard-light") => ModoMezcla::LuzFuerte,
+            Some("soft-light") => ModoMezcla::LuzSuave,
             _ => return Err(incompatible()),
         };
         capas.push(capa);

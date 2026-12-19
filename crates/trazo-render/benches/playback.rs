@@ -10,6 +10,58 @@ use trazo_render::{MotorCpu, aplicar_cebolla};
 
 const CANTIDAD: usize = 1440;
 
+fn medir_camino_libre() -> Result<(), Error> {
+    use trazo_core::{
+        AccionCapa, Camino, Editor, Interpolacion, Movimiento, RutaLibre, SinCompresion,
+    };
+    let mut e = Editor::crear(
+        Documento::crear(Dimensiones::crear(512, 320)?),
+        SinCompresion,
+        1 << 20,
+    );
+    let id = e.documento().primero();
+    e.trazar(id, [(160, 160, [80, 90, 200, 255])])?;
+    let puntos: Vec<_> = (0..256).map(|i| [i, (i * 7) % 20]).collect();
+    let m = Movimiento::crear(
+        0,
+        1439,
+        Camino::Libre(RutaLibre::crear(&puntos)?),
+        Interpolacion::Lineal,
+    )?;
+    e.cambiar_capa(id, AccionCapa::Enlazar(Some(m.clone())))?;
+    let doc = e.documento();
+    assert_eq!(doc.contar_fotogramas(), 1);
+    assert_eq!(doc.duracion_reproduccion(), CANTIDAD);
+    let mut tiempos = [0; CANTIDAD];
+    let mut evaluacion = [0; CANTIDAD];
+    black_box(MotorCpu.componer_pistas(doc, 0, None, [0, 0], [512, 320])?);
+    for (i, t) in tiempos.iter_mut().enumerate() {
+        let inicio = Instant::now();
+        let [x, y] =
+            black_box(m.desplazamiento(black_box(i as u32))).ok_or(Error::DatosInvalidos)?;
+        evaluacion[i] = inicio.elapsed().as_nanos();
+        let inicio = Instant::now();
+        let raster = MotorCpu.componer_pistas(doc, i, None, [0, 0], [512, 320])?;
+        *t = inicio.elapsed().as_micros();
+        assert_eq!(
+            raster[(160 + y as usize) * 512 + 160 + x as usize],
+            [80, 90, 200, 255]
+        );
+        black_box(raster);
+    }
+    tiempos.sort_unstable();
+    evaluacion.sort_unstable();
+    println!(
+        "Libre 256 vértices, 1440 tiempos, 1 dibujo: evaluación p50/p95/p99 (ns) {:?}",
+        [719, 1367, 1425].map(|i| evaluacion[i])
+    );
+    println!(
+        "Libre compuesto p50/p95/p99 (µs) {:?}",
+        [719, 1367, 1425].map(|i| tiempos[i])
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Error> {
     let mut doc = Documento::crear(Dimensiones::crear(512, 320)?);
     let inicial = doc.primero();
@@ -88,5 +140,5 @@ fn main() -> Result<(), Error> {
             tiempos[719], tiempos[1367], tiempos[1425]
         );
     }
-    Ok(())
+    medir_camino_libre()
 }

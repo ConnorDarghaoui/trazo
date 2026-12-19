@@ -34,11 +34,19 @@ pub enum ModoMezcla {
     Diferencia,
     /// @brief Contraste suave equivalente a diferencia reducida (`exclusion`).
     Exclusion,
+    /// @brief Sobreexponer color (`color-dodge`).
+    Sobreexponer,
+    /// @brief Subexponer color (`color-burn`).
+    Subexponer,
+    /// @brief Luz fuerte (`hard-light`).
+    LuzFuerte,
+    /// @brief Luz suave (`soft-light`).
+    LuzSuave,
 }
 
 impl ModoMezcla {
     /// @brief Lista completa de modos admitidos en orden de interfaz.
-    pub const TODOS: [Self; 8] = [
+    pub const TODOS: [Self; 12] = [
         Self::Normal,
         Self::Multiplicar,
         Self::Trama,
@@ -47,10 +55,14 @@ impl ModoMezcla {
         Self::Aclarar,
         Self::Diferencia,
         Self::Exclusion,
+        Self::Sobreexponer,
+        Self::Subexponer,
+        Self::LuzFuerte,
+        Self::LuzSuave,
     ];
 
     /// @brief Devuelve el código binario estable del modo para persistencia.
-    /// @return Código en `[0, 7]`.
+    /// @return Código en `[0, 11]`.
     #[must_use]
     pub const fn codigo(self) -> u8 {
         match self {
@@ -62,6 +74,10 @@ impl ModoMezcla {
             Self::Aclarar => 5,
             Self::Diferencia => 6,
             Self::Exclusion => 7,
+            Self::Sobreexponer => 8,
+            Self::Subexponer => 9,
+            Self::LuzFuerte => 10,
+            Self::LuzSuave => 11,
         }
     }
 
@@ -79,6 +95,10 @@ impl ModoMezcla {
             5 => Some(Self::Aclarar),
             6 => Some(Self::Diferencia),
             7 => Some(Self::Exclusion),
+            8 => Some(Self::Sobreexponer),
+            9 => Some(Self::Subexponer),
+            10 => Some(Self::LuzFuerte),
+            11 => Some(Self::LuzSuave),
             _ => None,
         }
     }
@@ -96,6 +116,10 @@ impl ModoMezcla {
             Self::Aclarar => "Aclarar",
             Self::Diferencia => "Diferencia",
             Self::Exclusion => "Exclusión",
+            Self::Sobreexponer => "Sobreexponer color",
+            Self::Subexponer => "Subexponer color",
+            Self::LuzFuerte => "Luz fuerte",
+            Self::LuzSuave => "Luz suave",
         }
     }
 }
@@ -142,6 +166,167 @@ impl Exposicion {
     }
 }
 
+/// @brief Máximo de vértices de una trayectoria libre.
+pub const MAX_VERTICES_CAMINO: usize = 256;
+
+/// @brief Polilínea compartida con longitudes acumuladas Q16.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RutaLibre(std::sync::Arc<[([i16; 2], u64)]>);
+
+impl RutaLibre {
+    /// @brief Valida la polilínea relativa y calcula sus longitudes una sola vez.
+    pub fn crear(puntos: &[[i16; 2]]) -> Result<Self, Error> {
+        if !(2..=MAX_VERTICES_CAMINO).contains(&puntos.len()) || puntos[0] != [0, 0] {
+            return Err(Error::DatosInvalidos);
+        }
+        let mut tabla = Vec::new();
+        tabla
+            .try_reserve_exact(puntos.len())
+            .map_err(|_| Error::SinMemoria)?;
+        tabla.push(([0, 0], 0));
+        let mut longitud = 0;
+        for (&a, &b) in puntos.iter().zip(&puntos[1..]) {
+            if a == b {
+                return Err(Error::DatosInvalidos);
+            }
+            let x = f64::from(i32::from(b[0]) - i32::from(a[0]));
+            let y = f64::from(i32::from(b[1]) - i32::from(a[1]));
+            longitud += (x.hypot(y) * 65536.).round() as u64;
+            tabla.push((b, longitud));
+        }
+        Ok(Self(tabla.into()))
+    }
+
+    /// @brief Itera los vértices originales para presentar o guardar.
+    pub fn puntos(&self) -> impl ExactSizeIterator<Item = [i16; 2]> + '_ {
+        self.0.iter().map(|&(p, _)| p)
+    }
+
+    fn evaluar(&self, t: f64) -> [i32; 2] {
+        let fin = self.0.len() - 1;
+        if t == 1. {
+            return self.0[fin].0.map(i32::from);
+        }
+        let distancia = self.0[fin].1 as f64 * t;
+        let i = self
+            .0
+            .partition_point(|&(_, s)| (s as f64) <= distancia)
+            .clamp(1, fin);
+        let (a, inicio) = self.0[i - 1];
+        let (b, fin) = self.0[i];
+        let fraccion = (distancia - inicio as f64) / (fin - inicio) as f64;
+        std::array::from_fn(|j| {
+            (f64::from(a[j]) + f64::from(i32::from(b[j]) - i32::from(a[j])) * fraccion).round()
+                as i32
+        })
+    }
+}
+
+/// @brief Geometría de movimiento relativa a la posición original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Camino {
+    Recta([i16; 2]),
+    Circulo(i16),
+    /// @brief Rectángulo cerrado dado por su esquina opuesta firmada.
+    Cuadro([i16; 2]),
+    /// @brief Camino a mano alzada por longitud de arco.
+    Libre(RutaLibre),
+}
+
+/// @brief Trayectoria y ritmo guardados sin replicar el dibujo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Movimiento {
+    inicio: u16,
+    fin: u16,
+    camino: Camino,
+    ritmo: super::Interpolacion,
+}
+
+impl Movimiento {
+    /// @brief Valida un intervalo inclusivo y una geometría no nula.
+    pub fn crear(
+        inicio: u16,
+        fin: u16,
+        camino: Camino,
+        ritmo: super::Interpolacion,
+    ) -> Result<Self, Error> {
+        use super::Interpolacion::{Acelerar, Frenar, Lineal, Suave};
+        if inicio >= fin
+            || usize::from(fin) >= super::MAX_FOTOGRAMAS
+            || !matches!(ritmo, Lineal | Suave | Acelerar | Frenar)
+            || match camino {
+                Camino::Recta(d) => d == [0, 0],
+                Camino::Libre(_) => false,
+                Camino::Cuadro([x, y]) => x == 0 || y == 0,
+                Camino::Circulo(r) => r == 0 || r.unsigned_abs() > 4096,
+            }
+        {
+            return Err(Error::DatosInvalidos);
+        }
+        Ok(Self {
+            inicio,
+            fin,
+            camino,
+            ritmo,
+        })
+    }
+
+    /// @brief Devuelve el contrato persistente de la trayectoria.
+    pub const fn datos(&self) -> (u16, u16, &Camino, super::Interpolacion) {
+        (self.inicio, self.fin, &self.camino, self.ritmo)
+    }
+
+    /// @brief Coste máximo de conservar la geometría en el historial.
+    pub(super) fn memoria_bytes(&self) -> usize {
+        match &self.camino {
+            Camino::Libre(ruta) => size_of_val(ruta.0.as_ref()) + 2 * size_of::<usize>(),
+            _ => 0,
+        }
+    }
+
+    /// @brief Evalúa la traslación una vez por instante. Fuera del intervalo no hay exposición.
+    pub fn desplazamiento(&self, tiempo: u32) -> Option<[i32; 2]> {
+        let inicio = u32::from(self.inicio);
+        let fin = u32::from(self.fin);
+        if !(inicio..=fin).contains(&tiempo) {
+            return None;
+        }
+        let t = self
+            .ritmo
+            .evaluar(f64::from(tiempo - inicio) / f64::from(fin - inicio))
+            .ok()?;
+        Some(match &self.camino {
+            Camino::Libre(ruta) => ruta.evaluar(t),
+            Camino::Recta(delta) => delta.map(|d| (f64::from(d) * t).round() as i32),
+            Camino::Cuadro([x, y]) => {
+                let [w, h] = [*x, *y].map(|d| f64::from(d.unsigned_abs()));
+                let recorrido = 2. * (w + h) * t;
+                let [dx, dy] = if recorrido <= w {
+                    [recorrido, 0.]
+                } else if recorrido <= w + h {
+                    [w, recorrido - w]
+                } else if recorrido <= 2. * w + h {
+                    [2. * w + h - recorrido, h]
+                } else {
+                    [0., 2. * (w + h) - recorrido]
+                };
+                [
+                    dx.round() as i32 * i32::from(x.signum()),
+                    dy.round() as i32 * i32::from(y.signum()),
+                ]
+            }
+            Camino::Circulo(_) if tiempo == inicio || tiempo == fin => [0, 0],
+            Camino::Circulo(r) => {
+                let (s, c) = (std::f64::consts::TAU * t).sin_cos();
+                [
+                    (f64::from(r.unsigned_abs()) * (1. - c)).round() as i32,
+                    (f64::from(*r) * s).round() as i32,
+                ]
+            }
+        })
+    }
+}
+
 /// @brief Capa rasterizada junto con sus propiedades de composición.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EntradaCapa {
@@ -151,6 +336,8 @@ pub struct EntradaCapa {
     pub pixeles: Capa,
     /// @brief Indica si participa en la composición; oculta conserva sus bloques.
     pub visible: bool,
+    /// @brief Protege píxeles y pose de las operaciones de edición.
+    pub bloqueada: bool,
     /// @brief Factor de opacidad en `[0, 255]`.
     pub opacidad: u8,
     /// @brief Modo de mezcla aplicado al componer sobre el fondo.
@@ -163,6 +350,8 @@ pub struct EntradaCapa {
     pub exposicion: Option<Exposicion>,
     /// @brief Pose editable sobre los píxeles originales.
     pub deformacion: Option<Deformacion>,
+    /// @brief Traslación temporal sobre los píxeles o su pose.
+    pub movimiento: Option<Movimiento>,
 }
 
 impl EntradaCapa {
@@ -176,12 +365,14 @@ impl EntradaCapa {
             id,
             pixeles,
             visible: true,
+            bloqueada: false,
             opacidad: 255,
             modo: ModoMezcla::Normal,
             recortar: false,
             carpeta: None,
             exposicion: None,
             deformacion: None,
+            movimiento: None,
         }
     }
 
@@ -190,10 +381,12 @@ impl EntradaCapa {
     #[must_use]
     pub fn es_basica(&self) -> bool {
         self.modo == ModoMezcla::Normal
+            && !self.bloqueada
             && !self.recortar
             && self.carpeta.is_none()
             && self.exposicion.is_none()
             && self.deformacion.is_none()
+            && self.movimiento.is_none()
     }
 
     /// @brief Comprueba si la capa está expuesta en el fotograma dado.
@@ -201,7 +394,10 @@ impl EntradaCapa {
     /// @return `true` si no tiene exposición o si `fotograma` pertenece al rango.
     #[must_use]
     pub fn activa_en_fotograma(&self, fotograma: u32) -> bool {
-        self.exposicion.is_none_or(|e| e.contiene(fotograma))
+        self.movimiento
+            .as_ref()
+            .is_none_or(|m| (u32::from(m.inicio)..=u32::from(m.fin)).contains(&fotograma))
+            && self.exposicion.is_none_or(|e| e.contiene(fotograma))
     }
 }
 
@@ -229,6 +425,8 @@ pub enum AccionCapa {
     Bajar,
     /// @brief Invierte la visibilidad de la capa activa.
     AlternarVisibilidad,
+    /// @brief Alterna la protección de edición.
+    AlternarBloqueo,
     /// @brief Asigna el factor de opacidad en `[0, 255]`.
     CambiarOpacidad(u8),
     /// @brief Cambia el modo de mezcla de la capa activa.
@@ -241,6 +439,8 @@ pub enum AccionCapa {
     CambiarExposicion(Option<Exposicion>),
     /// @brief Sustituye o quita la pose.
     Deformar(Option<Deformacion>),
+    /// @brief Enlaza o quita el camino de la capa activa.
+    Enlazar(Option<Movimiento>),
     /// @brief Fija el resultado del renderizador.
     Rasterizar(Capa),
     /// @brief Alterna la visibilidad de todas las capas pertenecientes a `IdCarpeta`.
@@ -254,12 +454,14 @@ enum Cambio {
     Eliminar(EntradaCapa),
     Mover(usize),
     Visibilidad,
+    Bloqueo,
     Opacidad(u8, u8),
     Modo(ModoMezcla, ModoMezcla),
     Recorte,
     Carpeta(Option<IdCarpeta>, Option<IdCarpeta>),
     Exposicion(Option<Exposicion>, Option<Exposicion>),
     Deformar(Option<Deformacion>, Option<Deformacion>),
+    Enlazar(Option<Movimiento>, Option<Movimiento>),
     Rasterizar(Deformacion, Capa, Capa),
     VisibilidadCarpeta(Vec<(usize, bool)>, bool),
 }
@@ -297,6 +499,7 @@ impl Capas {
             if capa.id.0 == 0
                 || capa.id.0 == u32::MAX
                 || capa.carpeta.is_some_and(|c| c.0 == 0 || c.0 == u32::MAX)
+                || (capa.movimiento.is_some() && (capa.recortar || capa.exposicion.is_some()))
                 || capa.pixeles.dimensiones() != lista[activa].pixeles.dimensiones()
                 || capa
                     .deformacion
@@ -371,6 +574,14 @@ impl Capas {
     ) -> Result<Option<Edicion>, Error> {
         let posicion = self.activa;
         let capa = self.activa();
+        if capa.bloqueada
+            && matches!(
+                accion,
+                AccionCapa::Deformar(_) | AccionCapa::Rasterizar(_) | AccionCapa::Enlazar(_)
+            )
+        {
+            return Err(Error::CapaInvalida);
+        }
         let cambio = match accion {
             AccionCapa::Crear | AccionCapa::Duplicar
                 if self.lista.len() < MAX_CAPAS && serie < u32::MAX - 1 =>
@@ -388,11 +599,12 @@ impl Capas {
             AccionCapa::Subir if posicion + 1 < self.lista.len() => Cambio::Mover(posicion + 1),
             AccionCapa::Bajar if posicion > 0 => Cambio::Mover(posicion - 1),
             AccionCapa::AlternarVisibilidad => Cambio::Visibilidad,
+            AccionCapa::AlternarBloqueo => Cambio::Bloqueo,
             AccionCapa::CambiarOpacidad(valor) if valor == capa.opacidad => return Ok(None),
             AccionCapa::CambiarOpacidad(valor) => Cambio::Opacidad(capa.opacidad, valor),
             AccionCapa::CambiarModo(modo) if modo == capa.modo => return Ok(None),
             AccionCapa::CambiarModo(modo) => Cambio::Modo(capa.modo, modo),
-            AccionCapa::AlternarRecorte => Cambio::Recorte,
+            AccionCapa::AlternarRecorte if capa.movimiento.is_none() => Cambio::Recorte,
             AccionCapa::AsignarCarpeta(carpeta)
                 if carpeta.is_some_and(|c| c.0 == 0 || c.0 == u32::MAX) =>
             {
@@ -400,16 +612,23 @@ impl Capas {
             }
             AccionCapa::AsignarCarpeta(carpeta) if carpeta == capa.carpeta => return Ok(None),
             AccionCapa::AsignarCarpeta(carpeta) => Cambio::Carpeta(capa.carpeta, carpeta),
+            AccionCapa::Enlazar(m) if m == capa.movimiento => return Ok(None),
+            AccionCapa::Enlazar(m) if !capa.recortar && capa.exposicion.is_none() => {
+                Cambio::Enlazar(capa.movimiento.clone(), m)
+            }
             AccionCapa::Deformar(p) if p == capa.deformacion => return Ok(None),
             AccionCapa::Deformar(p)
                 if capa.visible
+                    && capa.movimiento.is_none()
                     && p.as_ref()
                         .is_none_or(|v| v.dimensiones() == capa.pixeles.dimensiones()) =>
             {
                 Cambio::Deformar(capa.deformacion.clone(), p)
             }
             AccionCapa::Rasterizar(c)
-                if capa.visible && c.dimensiones() == capa.pixeles.dimensiones() =>
+                if capa.visible
+                    && capa.movimiento.is_none()
+                    && c.dimensiones() == capa.pixeles.dimensiones() =>
             {
                 Cambio::Rasterizar(
                     capa.deformacion.clone().ok_or(Error::CapaInvalida)?,
@@ -418,7 +637,9 @@ impl Capas {
                 )
             }
             AccionCapa::CambiarExposicion(exp) if exp == capa.exposicion => return Ok(None),
-            AccionCapa::CambiarExposicion(exp) => Cambio::Exposicion(capa.exposicion, exp),
+            AccionCapa::CambiarExposicion(exp) if capa.movimiento.is_none() => {
+                Cambio::Exposicion(capa.exposicion, exp)
+            }
             AccionCapa::AlternarVisibilidadCarpeta(id) => {
                 let afectadas: Vec<(usize, bool)> = self
                     .lista
@@ -445,6 +666,7 @@ impl Edicion {
     pub(super) fn memoria_bytes(&self) -> usize {
         size_of::<Self>()
             + match &self.cambio {
+                Cambio::Enlazar(a, b) => a.iter().chain(b).map(Movimiento::memoria_bytes).sum(),
                 Cambio::Deformar(a, b) => a.iter().chain(b).map(|p| size_of_val(p.cambios())).sum(),
                 Cambio::Rasterizar(p, a, b) => {
                     size_of_val(p.cambios())
@@ -454,6 +676,10 @@ impl Edicion {
                     capa.deformacion
                         .as_ref()
                         .map_or(0, |p| size_of_val(p.cambios()))
+                        + capa
+                            .movimiento
+                            .as_ref()
+                            .map_or(0, Movimiento::memoria_bytes)
                         + capa.pixeles.contar_bloques() * BYTES_BLOQUE
                 }
                 Cambio::VisibilidadCarpeta(lista, _) => {
@@ -477,6 +703,7 @@ impl Edicion {
                     let nueva = if *duplicar {
                         EntradaCapa {
                             id: *id,
+                            movimiento: None,
                             ..lista[i].clone()
                         }
                     } else {
@@ -517,6 +744,10 @@ impl Edicion {
                 lista[i].visible = !lista[i].visible;
                 i
             }
+            Cambio::Bloqueo => {
+                lista[i].bloqueada = !lista[i].bloqueada;
+                i
+            }
             Cambio::Opacidad(antes, despues) => {
                 lista[i].opacidad = if avanzar { *despues } else { *antes };
                 i
@@ -531,6 +762,10 @@ impl Edicion {
             }
             Cambio::Carpeta(antes, despues) => {
                 lista[i].carpeta = if avanzar { *despues } else { *antes };
+                i
+            }
+            Cambio::Enlazar(a, b) => {
+                lista[i].movimiento = if avanzar { b } else { a }.clone();
                 i
             }
             Cambio::Deformar(a, b) => {
