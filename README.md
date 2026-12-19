@@ -14,6 +14,8 @@
 
 </div>
 
+![Perrita en el campo bajo una guirnalda de luces navideñas animadas](assets/screenshots/christmas.gif)
+
 ![Editor de TRAZO con un paisaje al atardecer, capas, selector de color y ocho fotogramas a 12 fps](assets/screenshots/editor.png)
 
 ## Descargar
