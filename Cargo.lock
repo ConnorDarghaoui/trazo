@@ -2260,11 +2260,11 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trazo-core"
-version = "7.0.0-alpha.5"
+version = "7.0.0-alpha.6"
 
 [[package]]
 name = "trazo-desktop"
-version = "7.0.0-alpha.5"
+version = "7.0.0-alpha.6"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "trazo-io"
-version = "7.0.0-alpha.5"
+version = "7.0.0-alpha.6"
 dependencies = [
  "base64",
  "crc32fast",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "trazo-render"
-version = "7.0.0-alpha.5"
+version = "7.0.0-alpha.6"
 dependencies = [
  "trazo-core",
 ]

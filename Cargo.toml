@@ -9,7 +9,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "7.0.0-alpha.5"
+version = "7.0.0-alpha.6"
 rust-version = "1.100"
 
 [workspace.lints.rust]
