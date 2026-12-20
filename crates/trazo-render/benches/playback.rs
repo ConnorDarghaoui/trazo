@@ -6,7 +6,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use trazo_core::{Dimensiones, Documento, Error};
-use trazo_render::{MotorCpu, aplicar_cebolla};
+use trazo_render::{Cebolla, MotorCpu, aplicar_cebolla};
 
 const CANTIDAD: usize = 1440;
 
@@ -59,6 +59,54 @@ fn medir_camino_libre() -> Result<(), Error> {
         "Libre compuesto p50/p95/p99 (µs) {:?}",
         [719, 1367, 1425].map(|i| tiempos[i])
     );
+    Ok(())
+}
+
+fn medir_cebolla_oculta() -> Result<(), Error> {
+    for filas_opacas in [0, 256, 320] {
+        let mut doc = Documento::crear(Dimensiones::crear(512, 320)?);
+        let primero = doc.primero();
+        let actual = doc.duplicar_fotograma(primero)?;
+        let capa = doc.editar_capa(actual)?;
+        for y in 0..filas_opacas {
+            for x in 0..512 {
+                capa.escribir_pixel(x, y, [60, 90, 21, 255])?;
+            }
+        }
+        let capa = doc.editar_capa(primero)?;
+        for y in 0..320 {
+            for x in 0..512 {
+                capa.escribir_pixel(x, y, [x as u8, 120, y as u8, 200])?;
+            }
+        }
+        let componer = || {
+            MotorCpu.presentar_tiempo(
+                &doc,
+                1,
+                None,
+                [0, 0],
+                [512, 320],
+                Cebolla {
+                    anteriores: 1,
+                    futuros: 0,
+                },
+            )
+        };
+        for _ in 0..30 {
+            black_box(componer()?);
+        }
+        let mut tiempos = [0; 401];
+        for tiempo in &mut tiempos {
+            let inicio = Instant::now();
+            black_box(componer()?);
+            *tiempo = inicio.elapsed().as_nanos();
+        }
+        tiempos.sort_unstable();
+        println!(
+            "Cebolla sobre {filas_opacas} filas opacas, p50/p95/p99 (ns) {:?}",
+            [200, 380, 396].map(|i| tiempos[i])
+        );
+    }
     Ok(())
 }
 
@@ -140,5 +188,6 @@ fn main() -> Result<(), Error> {
             tiempos[719], tiempos[1367], tiempos[1425]
         );
     }
+    medir_cebolla_oculta()?;
     medir_camino_libre()
 }

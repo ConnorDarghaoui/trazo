@@ -254,6 +254,53 @@ fn componer_cebolla_por_franjas_sin_costuras() -> Result<(), Error> {
 }
 
 #[test]
+fn omitir_cebolla_opaca_sin_perder_detalle_en_bordes() -> Result<(), Error> {
+    use trazo_core::Documento;
+    use trazo_render::{Cebolla, aplicar_cebolla};
+
+    let mut doc = Documento::crear(Dimensiones::crear(131, 99)?);
+    let vecino = doc.primero();
+    let actual = doc.duplicar_fotograma(vecino)?;
+    let capa = doc.editar_capa(vecino)?;
+    for y in 0..99 {
+        for x in 0..131 {
+            capa.escribir_pixel(x, y, [x as u8, 45, y as u8, 200])?;
+        }
+    }
+    let capa = doc.editar_capa(actual)?;
+    for y in 0..99 {
+        for x in 0..131 {
+            let alfa = match (x, y >= 65) {
+                (128, true) => 254,
+                (129, true) => 128,
+                _ => 255,
+            };
+            capa.escribir_pixel(x, y, [90, 40, 80, alfa])?;
+        }
+    }
+    for (origen, tamano) in [([2, 1], [129, 97]), ([2, 1], [126, 97])] {
+        let mut referencia = MotorCpu.componer_pistas(&doc, 1, None, origen, tamano)?;
+        let fondo = MotorCpu.componer_pistas(&doc, 0, None, origen, tamano)?;
+        aplicar_cebolla(&mut referencia, &fondo)?;
+        assert_eq!(
+            MotorCpu.presentar_tiempo(
+                &doc,
+                1,
+                None,
+                origen,
+                tamano,
+                Cebolla {
+                    anteriores: 1,
+                    futuros: 0
+                },
+            )?,
+            referencia
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn distinguir_pasado_y_futuro_sin_contaminar_la_exportacion() -> Result<(), Error> {
     use trazo_core::Documento;
     use trazo_render::Cebolla;

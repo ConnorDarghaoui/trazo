@@ -5,7 +5,7 @@ use egui::{Color32, Pos2, Rect, Stroke, pos2, vec2};
 use trazo_core::{Deformacion, Error, IdCapa, IdFotograma, Interpolacion, Trayectoria};
 
 use super::Pintura;
-use super::warp::pantalla;
+use super::warp::{pantalla, presentar_pose};
 
 const MUESTRAS_CURVA: usize = 24;
 const MAX_MARCAS_ESPACIADO: usize = 24;
@@ -19,6 +19,32 @@ pub(super) struct Ajustes {
     trayectoria: Trayectoria,
     trayectorias: bool,
     pub(super) confirmar: bool,
+    previa: Option<PreviaPoses>,
+}
+
+/// @brief Vista temporal de una capa y sus claves, independiente del documento.
+struct PreviaPoses {
+    textura: egui::TextureHandle,
+    inicio: Deformacion,
+    fin: Deformacion,
+    vecinos: [Option<Deformacion>; 2],
+    curva: Interpolacion,
+    trayectoria: Trayectoria,
+    cabezal: usize,
+    pasos: usize,
+}
+
+impl PreviaPoses {
+    fn evaluar(&self) -> Result<Deformacion, Error> {
+        self.curva.pose_con_trayectoria(
+            &self.inicio,
+            &self.fin,
+            self.cabezal as f64 / self.pasos as f64,
+            self.trayectoria,
+            self.vecinos[0].as_ref(),
+            self.vecinos[1].as_ref(),
+        )
+    }
 }
 
 impl Default for Ajustes {
@@ -31,6 +57,7 @@ impl Default for Ajustes {
             trayectoria: Trayectoria::Lineal,
             trayectorias: true,
             confirmar: false,
+            previa: None,
         }
     }
 }
@@ -284,6 +311,92 @@ impl Pintura {
         self.restaurar()
     }
 
+    /// @brief Abre una vista de la capa si las dos claves comparten el dibujo base.
+    fn abrir_previa_poses(&mut self, contexto: &egui::Context) -> Result<(), Error> {
+        if self.tiempo.vacio || self.en_trazo() || self.reproduciendo() {
+            return Err(Error::PosesIncompatibles);
+        }
+        let doc = self.editor.documento();
+        let canal = doc.marcas()[self.actual.indice()].pista;
+        let actual = self.tiempo.posicion;
+        let ajustes = &self.interpolacion;
+        let tramo = self
+            .extremos_compatibles(canal, actual, ajustes.destino)
+            .ok_or(Error::PosesIncompatibles)?;
+        let capa = doc.capas(self.actual)?.activa();
+        let otro = if tramo.inicio == self.actual {
+            tramo.fin
+        } else {
+            tramo.inicio
+        };
+        let base = doc
+            .capas(otro)?
+            .lista()
+            .iter()
+            .find(|c| c.id == tramo.id_capa)
+            .ok_or(Error::PosesIncompatibles)?;
+        if capa.pixeles != base.pixeles || capa.movimiento.is_some() || base.movimiento.is_some() {
+            return Err(Error::PosesIncompatibles);
+        }
+        let distancia = actual.abs_diff(ajustes.destino);
+        let pasos = if distancia == 1 {
+            ajustes.cantidad + 1
+        } else {
+            distancia
+        };
+        let (anterior, posterior) = if ajustes.trayectoria == Trayectoria::CatmullRom {
+            doc.poses_vecinas(
+                tramo.inicio,
+                tramo.fin,
+                tramo.id_capa,
+                tramo.pose_inicio.tipo(),
+            )
+        } else {
+            (None, None)
+        };
+        let datos = self.raster_activo()?;
+        let imagen = egui::ColorImage::from_rgba_unmultiplied(super::TAMANO, datos.as_flattened());
+        let previa = PreviaPoses {
+            textura: contexto.load_texture("pose_preview", imagen, egui::TextureOptions::NEAREST),
+            inicio: tramo.pose_inicio.clone(),
+            fin: tramo.pose_fin.clone(),
+            vecinos: [anterior.cloned(), posterior.cloned()],
+            curva: ajustes.curva,
+            trayectoria: ajustes.trayectoria,
+            cabezal: if actual < ajustes.destino { 0 } else { pasos },
+            pasos,
+        };
+        self.interpolacion.previa = Some(previa);
+        Ok(())
+    }
+
+    /// @brief Presenta el tramo con un cabezal independiente y libera la textura al cerrar.
+    pub(crate) fn mostrar_previa_poses(&mut self, ui: &egui::Ui) -> bool {
+        let Some(previa) = &mut self.interpolacion.previa else {
+            return false;
+        };
+        let respuesta = egui::Modal::new(ui.scope_id().with("pose_preview")).show(ui.ctx(), |ui| {
+            ui.heading("Vista previa de la capa");
+            ui.add(egui::Slider::new(&mut previa.cabezal, 0..=previa.pasos).text("Cabezal"));
+            if let Ok(pose) = previa.evaluar() {
+                let ancho = ui.available_width().min(super::TAMANO[0] as f32);
+                let alto = ancho * super::TAMANO[1] as f32 / super::TAMANO[0] as f32;
+                let (area, _) = ui.allocate_exact_size(vec2(ancho, alto), egui::Sense::hover());
+                ui.painter().rect_filled(area, 0., Color32::WHITE);
+                let (nx, ny, puntos) = pose.rejilla();
+                presentar_pose(ui, area, previa.textura.id(), (nx, ny, &puntos));
+            } else {
+                ui.label(Error::PosesIncompatibles.to_string());
+            }
+            ui.button("Cerrar").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        });
+        if respuesta.inner {
+            self.interpolacion.previa = None;
+            ui.ctx().request_repaint();
+        }
+        true
+    }
+
     pub(super) fn panel_interpolacion(&mut self, ui: &mut egui::Ui) {
         let pista = self.editor.documento().marcas()[self.actual.indice()].pista;
         let total = self.editor.documento().duracion(pista);
@@ -458,7 +571,7 @@ impl Pintura {
                 ui.painter().rect_filled(area, 0., egui::Color32::WHITE);
                 let (nx, ny, puntos) = pose.rejilla();
                 if self.usar_malla_gpu() {
-                    self.presentar_pose(ui, area, nx, ny, &puntos);
+                    presentar_pose(ui, area, self.textura.id(), (nx, ny, &puntos));
                 } else {
                     Self::dibujar_guia_pose(ui, area, pose, (nx, ny, &puntos), None);
                 }
@@ -476,6 +589,16 @@ impl Pintura {
             } else {
                 ui.small("Revisa la pose de destino.");
             }
+        }
+        if ui
+            .add_enabled(
+                pose_previa.is_some(),
+                egui::Button::new("Previsualizar tramo"),
+            )
+            .on_hover_text("Ambas poses deben compartir el mismo dibujo.")
+            .clicked()
+        {
+            self.aviso = self.abrir_previa_poses(ui.ctx()).err();
         }
         if confirmar && ui.button("Cancelar").clicked() {
             self.interpolacion.confirmar = false;
@@ -501,6 +624,112 @@ impl Pintura {
 mod pruebas {
     use super::Pintura;
     use trazo_core::{AccionCapa, Deformacion, Error, TipoDeformacion};
+
+    #[test]
+    fn recorrer_mil_posiciones_con_dos_claves_y_una_textura() -> Result<(), Error> {
+        use trazo_core::Marca;
+
+        let contexto = egui::Context::default();
+        let mut p = Pintura::crear(&contexto)?;
+        let inicio = p.actual;
+        p.editor.trazar(inicio, [(256, 160, [70, 30, 20, 255])])?;
+        let a = Deformacion::crear(
+            p.dimensiones,
+            TipoDeformacion::Malla {
+                columnas: 2,
+                filas: 2,
+                bicubica: false,
+            },
+        )?;
+        let b = a.mover(&[4], [20, -30])?;
+        p.editor
+            .cambiar_capa(inicio, AccionCapa::Deformar(Some(a.clone())))?;
+        let fin = p.editor.duplicar_fotograma(inicio)?;
+        p.editor
+            .cambiar_capa(fin, AccionCapa::Deformar(Some(b.clone())))?;
+        p.editor.cambiar_marca(
+            inicio,
+            Marca {
+                espacio: 999,
+                ..Marca::default()
+            },
+        )?;
+        p.interpolacion.destino = 1000;
+        let original = p.capturar()?;
+        let deshacer = p.editor.destino_historial(false);
+
+        p.abrir_previa_poses(&contexto)?;
+        let vista = p
+            .interpolacion
+            .previa
+            .as_mut()
+            .ok_or(Error::DatosInvalidos)?;
+        assert_eq!(vista.pasos, 1000);
+        assert_eq!(vista.textura.byte_size(), 640 * 1024);
+        assert!(vista.evaluar()? == a);
+        for t in 1..1000 {
+            vista.cabezal = t;
+            let pose = vista.evaluar()?;
+            for (i, &delta) in pose.cambios().iter().enumerate() {
+                if i != 4 {
+                    assert_eq!(delta, [0, 0]);
+                }
+            }
+            if t == 500 {
+                assert_eq!(pose.cambios()[4], [10, -15]);
+            }
+        }
+        vista.cabezal = 1000;
+        assert!(vista.evaluar()? == b);
+        let id = vista.textura.id();
+        for paso in 0..3 {
+            if paso == 1 {
+                p.interpolacion
+                    .previa
+                    .as_mut()
+                    .ok_or(Error::DatosInvalidos)?
+                    .cabezal = 500;
+            }
+            let mut entrada = egui::RawInput::default();
+            if paso == 2 {
+                entrada.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut salida = contexto.run_ui(entrada, |ui| {
+                assert!(p.mostrar_previa_poses(ui));
+            });
+            let carga = salida.textures_delta.set.contains_key(&id);
+            let liberada = salida.textures_delta.free.contains(&id);
+            salida.textures_delta.clear();
+            assert_eq!(carga, paso == 0);
+            assert_eq!(liberada, paso == 2);
+            if paso == 1 {
+                let formas = contexto.tessellate(salida.shapes, salida.pixels_per_point);
+                assert!(formas.iter().any(|f| matches!(&f.primitive,
+                    egui::epaint::Primitive::Mesh(m) if m.texture_id == id && m.vertices.len() == 13 * 13
+                )));
+            }
+        }
+        assert!(p.interpolacion.previa.is_none());
+        assert!(p.capturar()? == original);
+        assert_eq!(p.editor.documento().contar_fotogramas(), 2);
+        assert_eq!(p.editor.destino_historial(false), deshacer);
+
+        p.editor.cambiar_capa(fin, AccionCapa::Deformar(None))?;
+        p.editor.trazar(fin, [(0, 0, [80, 40, 10, 255])])?;
+        p.editor.cambiar_capa(fin, AccionCapa::Deformar(Some(b)))?;
+        assert_eq!(
+            p.abrir_previa_poses(&contexto),
+            Err(Error::PosesIncompatibles)
+        );
+        assert!(p.interpolacion.previa.is_none());
+        Ok(())
+    }
 
     #[test]
     fn generar_movimiento_circular_con_dos_poses_sin_mover_nodos() -> Result<(), Error> {

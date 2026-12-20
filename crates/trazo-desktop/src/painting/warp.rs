@@ -47,6 +47,32 @@ pub(super) fn pantalla(area: Rect, [x, y]: [f32; 2]) -> Pos2 {
     area.min + vec2(x, y) * escala(area)
 }
 
+/// @brief Dibuja la pose sobre una textura raster sin copiar sus píxeles.
+pub(super) fn presentar_pose(
+    ui: &Ui,
+    area: Rect,
+    textura: egui::TextureId,
+    (nx, ny, p): (usize, usize, &[[f32; 2]]),
+) {
+    let pintar = ui.painter().with_clip_rect(area);
+    let mut m = egui::Mesh::with_texture(textura);
+    for (k, &punto) in p.iter().enumerate() {
+        let x = k % (nx + 1);
+        let y = k / (nx + 1);
+        let pos = pantalla(area, punto);
+        m.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: pos2(x as f32 / nx as f32, y as f32 / ny as f32),
+            color: Color32::WHITE,
+        });
+        if x < nx && y < ny {
+            let a = k as u32;
+            let b = a + nx as u32 + 1;
+            m.indices.extend([a, a + 1, b, b + 1, b, a + 1]);
+        }
+    }
+    pintar.add(egui::Shape::mesh(m));
+}
 impl Pintura {
     pub(super) fn pose(&self) -> Option<&Deformacion> {
         self.malla
@@ -290,26 +316,6 @@ impl Pintura {
         Ok(())
     }
 
-    pub(super) fn presentar_pose(&self, ui: &Ui, area: Rect, nx: usize, ny: usize, p: &[[f32; 2]]) {
-        let pintar = ui.painter().with_clip_rect(area);
-        let mut m = egui::Mesh::with_texture(self.textura.id());
-        for (k, &punto) in p.iter().enumerate() {
-            let x = k % (nx + 1);
-            let y = k / (nx + 1);
-            let pos = pantalla(area, punto);
-            m.vertices.push(egui::epaint::Vertex {
-                pos,
-                uv: pos2(x as f32 / nx as f32, y as f32 / ny as f32),
-                color: Color32::WHITE,
-            });
-            if x < nx && y < ny {
-                let a = k as u32;
-                let b = a + nx as u32 + 1;
-                m.indices.extend([a, a + 1, b, b + 1, b, a + 1]);
-            }
-        }
-        pintar.add(egui::Shape::mesh(m));
-    }
     pub(super) fn dibujar_guia_pose(
         ui: &Ui,
         area: Rect,
@@ -367,7 +373,7 @@ impl Pintura {
         }
         let (nx, ny, p) = pose.rejilla();
         if self.usar_malla_gpu() {
-            self.presentar_pose(ui, area, nx, ny, &p);
+            presentar_pose(ui, area, self.textura.id(), (nx, ny, &p));
         }
         if !self.editable() {
             return;

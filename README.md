@@ -19,15 +19,15 @@
 
 ## Descargar
 
-**7.0.0-alpha.6** · Versión preliminar de 64 bits. Conserva una copia de tus proyectos.
+**7.0.0-alpha.7** · Versión preliminar de 64 bits. Conserva una copia de tus proyectos.
 
 | Sistema | Descarga |
 | --- | --- |
-| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.6/trazo-7.0.0-alpha.6-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.6/trazo-7.0.0-alpha.6-windows-x64.exe) |
-| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.6/trazo_7.0.0-alpha.6_amd64.deb) |
-| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.6/trazo-7.0.0alpha.6-1-x86_64.pkg.tar.zst) |
+| Windows x64 | [Instalador](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.7/trazo-7.0.0-alpha.7-windows-x64-setup.exe) · [Portable](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.7/trazo-7.0.0-alpha.7-windows-x64.exe) |
+| Debian 13 amd64 | [Paquete .deb](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.7/trazo_7.0.0-alpha.7_amd64.deb) |
+| Arch Linux x86_64 | [Paquete .pkg.tar.zst](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.7/trazo-7.0.0alpha.7-1-x86_64.pkg.tar.zst) |
 
-[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.6/SHA256SUMS)
+[Ver todas las versiones](https://github.com/ConnorDarghaoui/trazo/releases) · [Comprobar SHA-256](https://github.com/ConnorDarghaoui/trazo/releases/download/v7.0.0-alpha.7/SHA256SUMS)
 
 En Windows, elige el instalador o abre el portable directamente. Ambos incluyen FFmpeg y están sin firmar. La ventana requiere Vulkan o, en Windows, Direct3D 12.
 

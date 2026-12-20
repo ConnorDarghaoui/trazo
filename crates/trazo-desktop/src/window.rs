@@ -139,6 +139,9 @@ impl Lienzo {
     /// @param ui Contexto de dibujo `egui`.
     fn dibujar(&mut self, ui: &mut egui::Ui) {
         let activo = matches!(self.cierre, Cierre::Abierto);
+        if activo && self.pintura.mostrar_previa_poses(ui) {
+            return;
+        }
         let amplio = ui.available_width() >= 1100.;
         let barra = egui::Frame::side_top_panel(ui.style()).fill(Color32::from_rgb(37, 40, 44));
         egui::Panel::top("toolbar").frame(barra).show(ui, |ui| {
@@ -297,6 +300,9 @@ impl Lienzo {
                     activo && !mano && !self.archivos.bloquea_edicion() && self.pintura.editable(),
                 );
             });
+        if activo {
+            self.pintura.mostrar_previa_poses(ui);
+        }
     }
 }
 

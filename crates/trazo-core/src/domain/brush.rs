@@ -1,7 +1,7 @@
 //! @file brush.rs
 //! @brief Pincel circular duro con interpolación entera.
 
-use super::{Dimensiones, Error};
+use super::{Capa, Dimensiones, Error, Pixel};
 
 /// @brief Radio máximo permitido del sello en píxeles.
 pub const RADIO_MAXIMO_PX: u32 = 256;
@@ -24,7 +24,7 @@ static SEMIANCHOS: [u8; CANTIDAD_RADIOS * (CANTIDAD_RADIOS + 1) / 2] = {
 };
 
 /// @brief Muestra puntual del sello; `radio_px == 0` interrumpe el contacto.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Muestra {
     /// @brief Columna del lienzo en píxeles.
     pub x: u32,
@@ -89,6 +89,9 @@ impl PuntaPincel {
 pub struct Trazo {
     dimensiones: Dimensiones,
     anterior: Option<Muestra>,
+    sellada: Option<Muestra>,
+    restante_px: u32,
+    espaciado_pct: u8,
 }
 
 /// @brief Interpola linealmente dos enteros con redondeo al más cercano.
@@ -105,6 +108,45 @@ fn interpolar(a: u32, b: u32, i: u32, n: u32) -> u32 {
     }
 }
 
+impl Capa {
+    /// @brief Difumina un píxel hacia el promedio premultiplicado de sus vecinos 3 × 3.
+    /// @param intensidad Mezcla con el promedio en [0, 255].
+    /// @return Píxel RGBA8 o error cuando el centro queda fuera del lienzo.
+    pub fn difuminar_pixel(&self, x: u32, y: u32, intensidad: u8) -> Result<Pixel, Error> {
+        let centro = self.leer_pixel(x, y)?;
+        if intensidad == 0 {
+            return Ok(centro);
+        }
+        let original = centro.map(u32::from);
+        let dimensiones = self.dimensiones();
+        let mut suma = [0; 4];
+        let mut cantidad = 0;
+        for fila in y.saturating_sub(1)..=(y + 1).min(dimensiones.alto_px() - 1) {
+            for columna in x.saturating_sub(1)..=(x + 1).min(dimensiones.ancho_px() - 1) {
+                let [r, g, b, a] = self.leer_pixel(columna, fila)?.map(u32::from);
+                suma[0] += r * a;
+                suma[1] += g * a;
+                suma[2] += b * a;
+                suma[3] += a;
+                cantidad += 1;
+            }
+        }
+        let peso_vecinos = u32::from(intensidad);
+        let peso_original = cantidad * (255 - peso_vecinos);
+        let alfa = original[3] * peso_original + suma[3] * peso_vecinos;
+        let divisor = cantidad * 255;
+        let salida_alfa = (alfa + divisor / 2) / divisor;
+        if salida_alfa == 0 {
+            return Ok([0; 4]);
+        }
+        let canal = |i: usize| {
+            ((original[i] * original[3] * peso_original + suma[i] * peso_vecinos + alfa / 2) / alfa)
+                as u8
+        };
+        Ok([canal(0), canal(1), canal(2), salida_alfa as u8])
+    }
+}
+
 impl Trazo {
     /// @brief Inicia un trazo vacío sin reservar píxeles.
     /// @param dimensiones Límites del lienzo en píxeles.
@@ -113,12 +155,55 @@ impl Trazo {
         Self {
             dimensiones,
             anterior: None,
+            sellada: None,
+            restante_px: 1,
+            espaciado_pct: 25,
         }
     }
 
     /// @brief Interrumpe la continuidad para evitar unir segmentos separados.
     pub fn interrumpir(&mut self) {
         self.anterior = None;
+        self.sellada = None;
+    }
+
+    /// @brief Configura la distancia entre sellos como porcentaje del diámetro.
+    pub fn con_espaciado(mut self, porcentaje: u8) -> Self {
+        self.espaciado_pct = porcentaje.clamp(1, 100);
+        self
+    }
+
+    fn paso(&self, radio_px: u32) -> u32 {
+        (2 * radio_px * u32::from(self.espaciado_pct) / 100).max(1)
+    }
+
+    fn emitir(
+        &mut self,
+        sello: Muestra,
+        cuadrado: bool,
+        pintar: &mut impl FnMut(Muestra, usize, usize, usize),
+    ) {
+        if self.sellada == Some(sello) {
+            return;
+        }
+        self.sellada = Some(sello);
+        let Muestra { x, y, radio_px } = sello;
+        let radio = radio_px - 1;
+        let base = (radio * (radio + 1) / 2) as usize;
+        let semianchos = &SEMIANCHOS[base..=base + radio as usize];
+        for fila in y.saturating_sub(radio)..=(y + radio).min(self.dimensiones.alto_px() - 1) {
+            let mitad = if cuadrado {
+                radio
+            } else {
+                u32::from(semianchos[fila.abs_diff(y) as usize])
+            };
+            pintar(
+                sello,
+                fila as usize,
+                x.saturating_sub(mitad) as usize,
+                (x + mitad).min(self.dimensiones.ancho_px() - 1) as usize,
+            );
+        }
     }
 
     /// @brief Interpola desde la muestra previa y emite tramos inclusivos por fila.
@@ -130,7 +215,7 @@ impl Trazo {
         muestra: Muestra,
         mut pintar: impl FnMut(usize, usize, usize),
     ) -> Result<(), Error> {
-        self.agregar_tramos(muestra, false, |_, fila, a, b| pintar(fila, a, b))
+        self.agregar_tramos(muestra, false, false, |_, fila, a, b| pintar(fila, a, b))
     }
 
     /// @brief Emite cada tramo con la geometría del sello que lo produjo.
@@ -138,6 +223,7 @@ impl Trazo {
         &mut self,
         muestra: Muestra,
         cuadrado: bool,
+        terminar: bool,
         mut pintar: impl FnMut(Muestra, usize, usize, usize),
     ) -> Result<(), Error> {
         let ancho = self.dimensiones.ancho_px();
@@ -152,36 +238,31 @@ impl Trazo {
             self.interrumpir();
             return Ok(());
         }
-        let inicio = self.anterior.replace(muestra).unwrap_or(muestra);
+        let Some(inicio) = self.anterior.replace(muestra) else {
+            self.emitir(muestra, cuadrado, &mut pintar);
+            self.restante_px = self.paso(muestra.radio_px);
+            return Ok(());
+        };
         let distancia = inicio
             .x
             .abs_diff(muestra.x)
             .max(inicio.y.abs_diff(muestra.y));
-        let espaciado = (inicio.radio_px.min(muestra.radio_px) / 2).max(1);
-        let pasos = distancia.div_ceil(espaciado).max(1);
-        for i in 1..=pasos {
-            let x = interpolar(inicio.x, muestra.x, i, pasos);
-            let y = interpolar(inicio.y, muestra.y, i, pasos);
-            let radio = interpolar(inicio.radio_px, muestra.radio_px, i, pasos) - 1;
-            let base = (radio * (radio + 1) / 2) as usize;
-            let semianchos = &SEMIANCHOS[base..=base + radio as usize];
-            for fila in y.saturating_sub(radio)..=(y + radio).min(alto - 1) {
-                let mitad = if cuadrado {
-                    radio
-                } else {
-                    u32::from(semianchos[fila.abs_diff(y) as usize])
-                };
-                pintar(
-                    Muestra {
-                        x,
-                        y,
-                        radio_px: radio + 1,
-                    },
-                    fila as usize,
-                    x.saturating_sub(mitad) as usize,
-                    (x + mitad).min(ancho - 1) as usize,
-                );
-            }
+        let mut posicion = self
+            .restante_px
+            .min(self.paso(inicio.radio_px.min(muestra.radio_px)));
+        while posicion <= distancia {
+            let sello = Muestra {
+                x: interpolar(inicio.x, muestra.x, posicion, distancia),
+                y: interpolar(inicio.y, muestra.y, posicion, distancia),
+                radio_px: interpolar(inicio.radio_px, muestra.radio_px, posicion, distancia),
+            };
+            self.emitir(sello, cuadrado, &mut pintar);
+            posicion += self.paso(sello.radio_px);
+        }
+        self.restante_px = posicion - distancia;
+        if terminar || distancia == 0 && inicio.radio_px != muestra.radio_px {
+            self.emitir(muestra, cuadrado, &mut pintar);
+            self.restante_px = self.paso(muestra.radio_px);
         }
         Ok(())
     }
@@ -254,6 +335,47 @@ mod pruebas {
             },
         )?;
         assert_eq!(filas, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn conservar_espaciado_y_extremos_con_muestreo_irregular() -> Result<(), Error> {
+        let d = Dimensiones::crear(300, 160)?;
+        let sellos = |xs: &[u32]| -> Result<Vec<(u32, u32)>, Error> {
+            let mut t = Trazo::crear(d).con_espaciado(25);
+            let mut resultado = Vec::new();
+            for (i, &x) in xs.iter().enumerate() {
+                let muestra = Muestra {
+                    x,
+                    y: x / 2,
+                    radio_px: 16,
+                };
+                t.agregar_tramos(muestra, false, i + 1 == xs.len(), |s, fila, _, _| {
+                    if fila == s.y as usize {
+                        resultado.push((s.x, s.y));
+                    }
+                })?;
+            }
+            Ok(resultado)
+        };
+        let esperado: Vec<_> = (0..=200)
+            .step_by(8)
+            .chain([202])
+            .map(|x| (x, x / 2))
+            .collect();
+        assert_eq!(sellos(&[0, 202])?, esperado);
+        assert_eq!(sellos(&[0, 2, 6, 32, 138, 166, 202])?, esperado);
+        Ok(())
+    }
+
+    #[test]
+    fn difuminar_borde_en_alfa_premultiplicado() -> Result<(), Error> {
+        let mut capa = super::Capa::crear(Dimensiones::crear(2, 2)?);
+        capa.escribir_pixel(0, 0, [240, 20, 10, 255])?;
+        assert_eq!(capa.difuminar_pixel(0, 0, 0)?, [240, 20, 10, 255]);
+        assert_eq!(capa.difuminar_pixel(0, 0, 255)?, [240, 20, 10, 64]);
+        assert_eq!(capa.difuminar_pixel(1, 0, 255)?, [240, 20, 10, 64]);
+        assert!(capa.difuminar_pixel(2, 0, 255).is_err());
         Ok(())
     }
 

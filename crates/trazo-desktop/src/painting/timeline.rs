@@ -205,15 +205,24 @@ impl Pintura {
         let doc = self.editor.documento();
         if let Some(id) = doc.en_tiempo(self.pista(), indice) {
             if id != self.actual || self.tiempo.vacio {
+                let region = self.region_al_navegar(indice);
                 self.actual = id;
                 self.tiempo.vacio = false;
                 self.tiempo.posicion = indice;
                 self.sincronizar();
+                if let Some(region) = region {
+                    self.pendiente = region;
+                }
             }
         } else if !self.tiempo.vacio || self.tiempo.posicion != indice {
+            let region = self.region_al_navegar(indice);
             self.tiempo.vacio = true;
             self.tiempo.posicion = indice;
-            self.invalidar();
+            if let Some(region) = region {
+                self.pendiente = region;
+            } else {
+                self.invalidar();
+            }
         }
         Ok(())
     }

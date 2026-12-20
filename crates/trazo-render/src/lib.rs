@@ -725,6 +725,10 @@ impl MotorCpu {
                 }
                 for fila in (0..alto).step_by(FRANJA) {
                     let filas = (alto - fila).min(FRANJA);
+                    let destino = &mut datos[fila * ancho..(fila + filas) * ancho];
+                    if destino.iter().all(|pixel| pixel[3] == 255) {
+                        continue;
+                    }
                     self.componer_pistas_en(
                         doc,
                         vecino_t,
@@ -736,12 +740,7 @@ impl MotorCpu {
                         &mut base_alfa,
                         &mut deformado,
                     )?;
-                    aplicar_silueta(
-                        &mut datos[fila * ancho..(fila + filas) * ancho],
-                        &franja,
-                        tinte,
-                        distancia,
-                    )?;
+                    aplicar_silueta(destino, &franja, tinte, distancia)?;
                 }
             }
         }

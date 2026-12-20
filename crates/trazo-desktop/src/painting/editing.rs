@@ -13,6 +13,7 @@ pub(super) enum Util {
     #[default]
     Pincel,
     Borrador,
+    Difuminar,
     Rectangulo,
     Lazo,
     Relleno,
@@ -298,7 +299,7 @@ impl Pintura {
             }
             Util::Pegar => self.pegar(Some(b))?,
             Util::Mover => self.mover(a, b)?,
-            Util::Pincel | Util::Borrador => return Err(Error::DatosInvalidos),
+            Util::Pincel | Util::Borrador | Util::Difuminar => return Err(Error::DatosInvalidos),
             util => {
                 e.regla = Some(match util {
                     Util::Circular => Regla::Circular(a),
